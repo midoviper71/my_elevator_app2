@@ -3,6 +3,9 @@ import hmac
 import json
 import os
 import secrets
+import sqlite3
+from contextlib import closing
+from copy import deepcopy
 
 import flet as ft
 
@@ -47,6 +50,73 @@ def verify_password(password, stored_value):
         iterations,
     )
     return hmac.compare_digest(actual_hash, expected_hash)
+
+
+def elevator_color(status):
+    if status == "عطل طارئ":
+        return ft.Colors.RED_400
+    if status == "تحت الصيانة":
+        return ft.Colors.AMBER_400
+    return ft.Colors.GREEN_400
+
+
+def load_app_data(default_data):
+    with closing(sqlite3.connect(DB_PATH)) as connection:
+        with connection:
+            connection.execute(
+                """
+                CREATE TABLE IF NOT EXISTS app_state (
+                    id INTEGER PRIMARY KEY CHECK (id = 1),
+                    data TEXT NOT NULL
+                )
+                """
+            )
+            row = connection.execute(
+                "SELECT data FROM app_state WHERE id = 1"
+            ).fetchone()
+            if row is None:
+                data = deepcopy(default_data)
+                for elevator in data["elevators"]:
+                    elevator.pop("color", None)
+                serialized_data = json.dumps(data, ensure_ascii=False)
+                connection.execute(
+                    "INSERT INTO app_state (id, data) VALUES (1, ?)",
+                    (serialized_data,),
+                )
+                return json.loads(serialized_data)
+
+    data = json.loads(row[0])
+    required_lists = ("sites", "elevators", "tickets", "technical_inspections")
+    if not isinstance(data, dict) or any(
+        not isinstance(data.get(key), list) for key in required_lists
+    ):
+        raise ValueError("Stored application data has an invalid format")
+    return data
+
+
+def save_app_data(data):
+    data_to_save = deepcopy(data)
+    for elevator in data_to_save["elevators"]:
+        elevator.pop("color", None)
+    serialized_data = json.dumps(data_to_save, ensure_ascii=False)
+
+    with closing(sqlite3.connect(DB_PATH)) as connection:
+        with connection:
+            connection.execute(
+                """
+                CREATE TABLE IF NOT EXISTS app_state (
+                    id INTEGER PRIMARY KEY CHECK (id = 1),
+                    data TEXT NOT NULL
+                )
+                """
+            )
+            connection.execute(
+                """
+                INSERT OR REPLACE INTO app_state (id, data)
+                VALUES (1, ?)
+                """,
+                (serialized_data,),
+            )
 
 
 USERS_FILE = os.path.join(
@@ -140,23 +210,67 @@ def main(page: ft.Page):
     page.window_height = 800
     page.padding = 15
 
-    # قاعدة بيانات مبدئية (في الذاكرة) للتجربة الفورية
-    sites = [
-        {"name": "برج النيل - المنصورة", "address": "المنصورة", "client_phone": "", "engineer_phone": "", "contract": "عقد شامل", "inspection": "", "repair_data": "", "repair_request": ""},
-        {"name": "مول الدلتا التجاري", "address": "المنصورة", "client_phone": "", "engineer_phone": "", "contract": "عقد شامل", "inspection": "", "repair_data": "", "repair_request": ""},
-        {"name": "مستشفى الشفاء", "address": "المنصورة", "client_phone": "", "engineer_phone": "", "contract": "لا يوجد عقد", "inspection": "", "repair_data": "", "repair_request": ""},
-    ]
-    
-    elevators = [
-        {"id": "ELV-01", "name": "مصعد الركاب الرئيسي", "site": "برج النيل - المنصورة", "status": "يعمل بكفاءة", "color": ft.Colors.GREEN_400},
-        {"id": "ELV-02", "name": "مصعد البضائع", "site": "مول الدلتا التجاري", "status": "عطل طارئ", "color": ft.Colors.RED_400},
-        {"id": "ELV-03", "name": "مصعد الطوارئ", "site": "مستشفى الشفاء", "status": "تحت الصيانة", "color": ft.Colors.AMBER_400},
-    ]
-    
-    tickets = [
-        {"elevator": "مصعد البضائع (ELV-02)", "site": "مول الدلتا التجاري", "issue": "توقف مفاجئ في الدور الثالث", "priority": "طارئ جداً"},
-    ]
-    technical_inspections = []
+    default_app_data = {
+        "sites": [
+            {"name": "برج النيل - المنصورة", "address": "المنصورة", "client_phone": "", "engineer_phone": "", "contract": "عقد شامل", "inspection": "", "repair_data": "", "repair_request": ""},
+            {"name": "مول الدلتا التجاري", "address": "المنصورة", "client_phone": "", "engineer_phone": "", "contract": "عقد شامل", "inspection": "", "repair_data": "", "repair_request": ""},
+            {"name": "مستشفى الشفاء", "address": "المنصورة", "client_phone": "", "engineer_phone": "", "contract": "لا يوجد عقد", "inspection": "", "repair_data": "", "repair_request": ""},
+        ],
+        "elevators": [
+            {"id": "ELV-01", "name": "مصعد الركاب الرئيسي", "site": "برج النيل - المنصورة", "status": "يعمل بكفاءة"},
+            {"id": "ELV-02", "name": "مصعد البضائع", "site": "مول الدلتا التجاري", "status": "عطل طارئ"},
+            {"id": "ELV-03", "name": "مصعد الطوارئ", "site": "مستشفى الشفاء", "status": "تحت الصيانة"},
+        ],
+        "tickets": [
+            {"elevator": "مصعد البضائع (ELV-02)", "site": "مول الدلتا التجاري", "issue": "توقف مفاجئ في الدور الثالث", "priority": "طارئ جداً"},
+        ],
+        "technical_inspections": [],
+    }
+    app_data = load_app_data(default_app_data)
+    sites = app_data["sites"]
+    elevators = app_data["elevators"]
+    for elevator in elevators:
+        elevator["color"] = elevator_color(elevator["status"])
+    tickets = app_data["tickets"]
+    technical_inspections = app_data["technical_inspections"]
+
+    last_saved_app_data = deepcopy({
+        "sites": sites,
+        "elevators": elevators,
+        "tickets": tickets,
+        "technical_inspections": technical_inspections,
+    })
+
+    def persist_app_data():
+        nonlocal last_saved_app_data
+        current_data = {
+            "sites": sites,
+            "elevators": elevators,
+            "tickets": tickets,
+            "technical_inspections": technical_inspections,
+        }
+        try:
+            save_app_data(current_data)
+        except (OSError, sqlite3.Error, TypeError, ValueError) as error:
+            print(f"Application data save failed: {error}")
+            sites[:] = deepcopy(last_saved_app_data["sites"])
+            elevators[:] = deepcopy(last_saved_app_data["elevators"])
+            for elevator in elevators:
+                elevator["color"] = elevator_color(elevator["status"])
+            tickets[:] = deepcopy(last_saved_app_data["tickets"])
+            technical_inspections[:] = deepcopy(
+                last_saved_app_data["technical_inspections"]
+            )
+            page.snack_bar = ft.SnackBar(
+                ft.Text("تعذر حفظ البيانات. تحقق من مساحة التخزين وأذوناتها."),
+                bgcolor=ft.Colors.RED_700,
+            )
+            page.snack_bar.open = True
+            page.update()
+            return False
+
+        last_saved_app_data = deepcopy(current_data)
+        return True
 
     # عناصر الواجهة المتغيرة
     content_area = ft.Column(expand=True, scroll=ft.ScrollMode.AUTO)
@@ -240,7 +354,8 @@ def main(page: ft.Page):
                     current_user = user
                     page.appbar = ft.AppBar(
                         title=ft.Text(
-                            f"إدارة المصاعد والصيانة - {user['role']}: {user['username']}"
+                            f"إدارة المصاعد - {user['username']}",
+                            size=16,
                         ),
                         center_title=True,
                         bgcolor=ft.Colors.BLUE_GREY_900,
@@ -321,60 +436,48 @@ def main(page: ft.Page):
         working_count = sum(1 for el in elevators if el["status"] == "يعمل بكفاءة")
         broken_count = sum(1 for el in elevators if el["status"] != "يعمل بكفاءة")
 
-        stats_row = ft.Row(
+        def stat_card(label, value, color, on_click):
+            return ft.Container(
+                content=ft.Column(
+                    [
+                        ft.Text(label, size=11, color=color, max_lines=1),
+                        ft.Text(str(value), size=24, weight=ft.FontWeight.BOLD, color=color),
+                    ],
+                    alignment=ft.MainAxisAlignment.CENTER,
+                    horizontal_alignment=ft.CrossAxisAlignment.CENTER,
+                    spacing=4,
+                ),
+                bgcolor=ft.Colors.BLUE_GREY_900,
+                padding=10,
+                height=92,
+                border_radius=12,
+                col=6,
+                on_click=on_click,
+                ink=True,
+            )
+
+        stats_row = ft.ResponsiveRow(
             controls=[
-                ft.Container(
-                    content=ft.Column([
-                        ft.Text("عدد المواقع", size=11, color=ft.Colors.BLUE_200),
-                        ft.Text(str(len(sites)), size=24, weight=ft.FontWeight.BOLD, color=ft.Colors.BLUE_300),
-                    ], horizontal_alignment=ft.CrossAxisAlignment.CENTER),
-                    bgcolor=ft.Colors.BLUE_GREY_900,
-                    padding=12,
-                    border_radius=12,
-                    expand=True,
-                    on_click=show_sites_data,
-                    ink=True,
+                stat_card("عدد المواقع", len(sites), ft.Colors.BLUE_300, show_sites_data),
+                stat_card("إجمالي المصاعد", len(elevators), ft.Colors.GREY_300, show_elevators_data),
+                stat_card(
+                    "تعمل بكفاءة",
+                    working_count,
+                    ft.Colors.GREEN_400,
+                    lambda _: show_elevators_data(status="يعمل بكفاءة"),
                 ),
-                ft.Container(
-                    content=ft.Column([
-                        ft.Text("إجمالي المصاعد", size=11, color=ft.Colors.GREY_400),
-                        ft.Text(str(len(elevators)), size=24, weight=ft.FontWeight.BOLD),
-                    ], horizontal_alignment=ft.CrossAxisAlignment.CENTER),
-                    bgcolor=ft.Colors.BLUE_GREY_900,
-                    padding=12,
-                    border_radius=12,
-                    expand=True,
-                    on_click=show_elevators_data,
-                    ink=True,
+                stat_card(
+                    "أعطال / صيانة",
+                    broken_count,
+                    ft.Colors.RED_400,
+                    lambda _: show_elevators_data(status="أعطال / صيانة"),
                 ),
-                ft.Container(
-                    content=ft.Column([
-                        ft.Text("تعمل بكفاءة", size=11, color=ft.Colors.GREEN_200),
-                        ft.Text(str(working_count), size=24, weight=ft.FontWeight.BOLD, color=ft.Colors.GREEN_400),
-                    ], horizontal_alignment=ft.CrossAxisAlignment.CENTER),
-                    bgcolor=ft.Colors.BLUE_GREY_900,
-                    padding=12,
-                    border_radius=12,
-                    expand=True,
-                    on_click=lambda _: show_elevators_data(status="يعمل بكفاءة"),
-                    ink=True,
-                ),
-                ft.Container(
-                    content=ft.Column([
-                        ft.Text("أعطال / صيانة", size=11, color=ft.Colors.RED_200),
-                        ft.Text(str(broken_count), size=24, weight=ft.FontWeight.BOLD, color=ft.Colors.RED_400),
-                    ], horizontal_alignment=ft.CrossAxisAlignment.CENTER),
-                    bgcolor=ft.Colors.BLUE_GREY_900,
-                    padding=12,
-                    border_radius=12,
-                    expand=True,
-                    on_click=lambda _: show_elevators_data(status="أعطال / صيانة"),
-                    ink=True,
-                ),
-            ]
+            ],
+            spacing=8,
+            run_spacing=8,
         )
 
-        content_area.controls.append(ft.Text("لوحة مراقبة المصاعد الحية", size=20, weight=ft.FontWeight.BOLD))
+        content_area.controls.append(ft.Text("لوحة مراقبة المصاعد", size=20, weight=ft.FontWeight.BOLD))
         content_area.controls.append(stats_row)
         content_area.controls.append(ft.Divider(height=20, color=ft.Colors.TRANSPARENT))
 
@@ -448,6 +551,8 @@ def main(page: ft.Page):
                     "engineer_phone": (engineer_phone_field.value or "").strip(),
                     "contract": contract_field.value,
                 })
+                if not persist_app_data():
+                    return
                 page.snack_bar = ft.SnackBar(ft.Text("تم تعديل الموقع بنجاح!"), bgcolor=ft.Colors.GREEN_700)
                 page.snack_bar.open = True
                 show_sites_data()
@@ -489,6 +594,8 @@ def main(page: ft.Page):
 
             def confirm_delete(e):
                 sites.remove(site)
+                if not persist_app_data():
+                    return
                 dialog.open = False
                 page.update()
                 page.snack_bar = ft.SnackBar(ft.Text("تم حذف الموقع بنجاح!"), bgcolor=ft.Colors.GREEN_700)
@@ -612,12 +719,10 @@ def main(page: ft.Page):
                     "name": name_field.value.strip(),
                     "site": site_field.value,
                     "status": status_field.value,
-                    "color": (
-                        ft.Colors.RED_400 if status_field.value == "عطل طارئ"
-                        else ft.Colors.AMBER_400 if status_field.value == "تحت الصيانة"
-                        else ft.Colors.GREEN_400
-                    ),
+                    "color": elevator_color(status_field.value),
                 })
+                if not persist_app_data():
+                    return
                 page.snack_bar = ft.SnackBar(ft.Text("تم تعديل المصعد بنجاح!"), bgcolor=ft.Colors.GREEN_700)
                 page.snack_bar.open = True
                 show_elevators_data()
@@ -658,6 +763,8 @@ def main(page: ft.Page):
 
             def confirm_delete(e):
                 elevators.remove(elevator)
+                if not persist_app_data():
+                    return
                 dialog.open = False
                 page.update()
                 page.snack_bar = ft.SnackBar(ft.Text("تم حذف المصعد بنجاح!"), bgcolor=ft.Colors.GREEN_700)
@@ -674,6 +781,60 @@ def main(page: ft.Page):
                 ],
             )
             page.show_dialog(dialog)
+
+        def view_elevator(elevator):
+            details = [
+                ("كود المصعد", elevator.get("id")),
+                ("اسم المصعد", elevator.get("name")),
+                ("الموقع", elevator.get("site")),
+                ("الحالة الحالية", elevator.get("status")),
+                ("نوع المصعد", elevator.get("elevator_type")),
+                ("الشركة المصنعة", elevator.get("brand")),
+                ("نوع الباب", elevator.get("door_type")),
+                ("نوع الكنترول", elevator.get("control_type")),
+                ("نوع الماكينة وعدد الأحبال", elevator.get("machine_and_rope")),
+                ("نوع الزراير", elevator.get("buttons_type")),
+                ("طول البئر", elevator.get("shaft_length")),
+                ("عرض البئر", elevator.get("shaft_width")),
+                ("عمق البئر", elevator.get("shaft_depth")),
+                ("DBG الكابينة ومقاس الدليل", elevator.get("cabin_dbg")),
+                ("DBG الثقل ومقاس الدليل", elevator.get("counterweight_dbg")),
+                ("مقاس فتحة الباب", elevator.get("door_opening")),
+                ("نظام التعليق", elevator.get("suspension_type")),
+            ]
+            content_area.controls.clear()
+            content_area.controls.extend([
+                ft.Row([
+                    ft.IconButton(
+                        ft.Icons.ARROW_FORWARD,
+                        on_click=lambda _: show_elevators_data(status=status),
+                    ),
+                    ft.Text("بيانات المصعد", size=22, weight=ft.FontWeight.BOLD, expand=True),
+                ]),
+                ft.Container(
+                    padding=15,
+                    border_radius=14,
+                    bgcolor=ft.Colors.BLUE_GREY_900,
+                    content=ft.Column(
+                        controls=[
+                            ft.Row(
+                                [
+                                    ft.Text(label, weight=ft.FontWeight.BOLD, width=160),
+                                    ft.Text(
+                                        str(value) if value else "غير مسجل",
+                                        expand=True,
+                                        selectable=True,
+                                    ),
+                                ],
+                                vertical_alignment=ft.CrossAxisAlignment.START,
+                            )
+                            for label, value in details
+                        ],
+                        spacing=12,
+                    ),
+                ),
+            ])
+            page.update()
 
         for elevator in filtered_elevators:
             content_area.controls.append(
@@ -697,6 +858,12 @@ def main(page: ft.Page):
                                     "تعديل",
                                     icon=ft.Icons.EDIT,
                                     on_click=lambda _, current_elevator=elevator: edit_elevator(current_elevator),
+                                    expand=True,
+                                ),
+                                ft.Button(
+                                    "عرض",
+                                    icon=ft.Icons.VISIBILITY,
+                                    on_click=lambda _, current_elevator=elevator: view_elevator(current_elevator),
                                     expand=True,
                                 ),
                                 ft.Button(
@@ -739,6 +906,8 @@ def main(page: ft.Page):
                 "client_phone": (client_phone_field.value or "").strip(),
                 "site_details": (site_details_field.value or "").strip(),
             })
+            if not persist_app_data():
+                return
             page.snack_bar = ft.SnackBar(
                 ft.Text("تم حفظ المعاينة الفنية بنجاح!"),
                 bgcolor=ft.Colors.GREEN_700,
@@ -866,6 +1035,8 @@ def main(page: ft.Page):
                 "repair_data": (repair_data_field.value or "").strip(),
                 "repair_request": (repair_request_field.value or "").strip(),
             })
+            if not persist_app_data():
+                return
             page.snack_bar = ft.SnackBar(ft.Text("تم إضافة الموقع بنجاح!"), bgcolor=ft.Colors.GREEN_700)
             page.snack_bar.open = True
             show_dashboard()
@@ -1022,18 +1193,12 @@ def main(page: ft.Page):
 
         def save_elevator(e):
             if el_id_field.value and el_name_field.value and site_dropdown.value:
-                color = ft.Colors.GREEN_400
-                if status_dropdown.value == "عطل طارئ":
-                    color = ft.Colors.RED_400
-                elif status_dropdown.value == "تحت الصيانة":
-                    color = ft.Colors.AMBER_400
-
                 elevators.append({
                     "id": el_id_field.value,
                     "name": el_name_field.value,
                     "site": site_dropdown.value,
                     "status": status_dropdown.value,
-                    "color": color,
+                    "color": elevator_color(status_dropdown.value),
                     "elevator_type": elevator_type.value or "",
                     "brand": (brand_field.value or "").strip(),
                     "door_type": door_type.value or "",
@@ -1048,6 +1213,8 @@ def main(page: ft.Page):
                     "door_opening": (door_opening_field.value or "").strip(),
                     "suspension_type": suspension_type.value or "",
                 })
+                if not persist_app_data():
+                    return
                 page.snack_bar = ft.SnackBar(ft.Text("تم تسجيل المصعد بنجاح!"), bgcolor=ft.Colors.GREEN_700)
                 page.snack_bar.open = True
                 show_dashboard()
@@ -1133,6 +1300,8 @@ def main(page: ft.Page):
                     "issue": issue_field.value,
                     "priority": priority_dropdown.value
                 })
+                if not persist_app_data():
+                    return
                 page.snack_bar = ft.SnackBar(ft.Text("تم إرسال بلاغ الإصلاح وتحديث حالة المصعد!"), bgcolor=ft.Colors.ORANGE_700)
                 page.snack_bar.open = True
                 show_dashboard()
@@ -1277,7 +1446,7 @@ def main(page: ft.Page):
     navigation_bar = build_navigation("مدير")
 
     appbar = ft.AppBar(
-        title=ft.Text("إدارة المصاعد والصيانة"),
+        title=ft.Text("إدارة المصاعد"),
         center_title=True,
         bgcolor=ft.Colors.BLUE_GREY_900,
         actions=[
