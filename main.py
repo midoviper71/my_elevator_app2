@@ -1,0 +1,1296 @@
+import hashlib
+import hmac
+import json
+import os
+import secrets
+
+import flet as ft
+
+
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+
+# Android packages cannot write database files inside the installed app directory.
+storage_data_dir = os.environ.get("FLET_APP_STORAGE_DATA")
+if storage_data_dir:
+    os.makedirs(storage_data_dir, exist_ok=True)
+    DB_PATH = os.path.join(storage_data_dir, "elevator_app.db")
+else:
+    DB_PATH = os.path.join(BASE_DIR, "elevator_app.db")
+
+PBKDF2_ITERATIONS = 390000
+
+
+def hash_password(password):
+    salt = secrets.token_bytes(16)
+    password_hash = hashlib.pbkdf2_hmac(
+        "sha256",
+        password.encode("utf-8"),
+        salt,
+        PBKDF2_ITERATIONS,
+    )
+    return f"{PBKDF2_ITERATIONS}${salt.hex()}${password_hash.hex()}"
+
+
+def verify_password(password, stored_value):
+    try:
+        iterations_text, salt_text, hash_text = stored_value.split("$", 2)
+        iterations = int(iterations_text)
+        salt = bytes.fromhex(salt_text)
+        expected_hash = bytes.fromhex(hash_text)
+    except (ValueError, TypeError):
+        return False
+
+    actual_hash = hashlib.pbkdf2_hmac(
+        "sha256",
+        password.encode("utf-8"),
+        salt,
+        iterations,
+    )
+    return hmac.compare_digest(actual_hash, expected_hash)
+
+
+USERS_FILE = os.path.join(
+    storage_data_dir if storage_data_dir else BASE_DIR,
+    "users.json",
+)
+
+
+def load_users():
+    if not os.path.exists(USERS_FILE):
+        users = [
+            {"id": 1, "username": "viper", "password_hash": hash_password("Mm@12345678"), "role": "مدير", "active": True},
+            {"id": 2, "username": "zeiad", "password_hash": hash_password("13579"), "role": "مهندس", "active": True},
+        ]
+        save_users(users)
+        return users
+
+    try:
+        with open(USERS_FILE, "r", encoding="utf-8") as users_file:
+            users = json.load(users_file)
+        return users if isinstance(users, list) else []
+    except (OSError, json.JSONDecodeError) as error:
+        print(f"User-data read failed: {error}")
+        return []
+
+
+def save_users(users):
+    try:
+        os.makedirs(os.path.dirname(USERS_FILE), exist_ok=True)
+        with open(USERS_FILE, "w", encoding="utf-8") as users_file:
+            json.dump(users, users_file, ensure_ascii=False, indent=2)
+        return True
+    except (OSError, TypeError) as error:
+        print(f"User-data save failed: {error}")
+        return False
+
+
+def authenticate_user(username, password):
+    for user in load_users():
+        if user.get("username") == username and user.get("active", True):
+            if verify_password(password, user.get("password_hash", "")):
+                return {"username": user["username"], "role": user["role"]}
+    return None
+
+
+def create_user(username, password, role):
+    username = username.strip().lower()
+    if len(username) < 3:
+        return False, "اسم المستخدم يجب أن يكون 3 أحرف على الأقل"
+    if len(password) < 5:
+        return False, "كلمة المرور يجب أن تكون 5 أحرف على الأقل"
+
+    users = load_users()
+    if any(user.get("username") == username for user in users):
+        return False, "اسم المستخدم موجود بالفعل"
+
+    user_id = max((user.get("id", 0) for user in users), default=0) + 1
+    users.append({
+        "id": user_id,
+        "username": username,
+        "password_hash": hash_password(password),
+        "role": role,
+        "active": True,
+    })
+    if not save_users(users):
+        return False, "تعذر حفظ بيانات المستخدم"
+    return True, "تم إنشاء المستخدم بنجاح"
+
+
+def list_users():
+    return [
+        (user["id"], user["username"], user["role"], user.get("active", True))
+        for user in load_users()
+    ]
+
+
+def set_user_active(user_id, active):
+    users = load_users()
+    for user in users:
+        if user.get("id") == user_id:
+            user["active"] = bool(active)
+            break
+    save_users(users)
+
+def main(page: ft.Page):
+    # إعدادات الصفحة الأساسية لتبدو كشاشة موبايل احترافية
+    page.title = "نظام إدارة وصيانة المصاعد"
+    page.theme_mode = ft.ThemeMode.DARK
+    page.rtl = True  # تفعيل الاتجاه من اليمين لليسار للغة العربية
+    page.window_width = 420
+    page.window_height = 800
+    page.padding = 15
+
+    # قاعدة بيانات مبدئية (في الذاكرة) للتجربة الفورية
+    sites = [
+        {"name": "برج النيل - المنصورة", "address": "المنصورة", "client_phone": "", "engineer_phone": "", "contract": "عقد شامل", "inspection": "", "repair_data": "", "repair_request": ""},
+        {"name": "مول الدلتا التجاري", "address": "المنصورة", "client_phone": "", "engineer_phone": "", "contract": "عقد شامل", "inspection": "", "repair_data": "", "repair_request": ""},
+        {"name": "مستشفى الشفاء", "address": "المنصورة", "client_phone": "", "engineer_phone": "", "contract": "لا يوجد عقد", "inspection": "", "repair_data": "", "repair_request": ""},
+    ]
+    
+    elevators = [
+        {"id": "ELV-01", "name": "مصعد الركاب الرئيسي", "site": "برج النيل - المنصورة", "status": "يعمل بكفاءة", "color": ft.Colors.GREEN_400},
+        {"id": "ELV-02", "name": "مصعد البضائع", "site": "مول الدلتا التجاري", "status": "عطل طارئ", "color": ft.Colors.RED_400},
+        {"id": "ELV-03", "name": "مصعد الطوارئ", "site": "مستشفى الشفاء", "status": "تحت الصيانة", "color": ft.Colors.AMBER_400},
+    ]
+    
+    tickets = [
+        {"elevator": "مصعد البضائع (ELV-02)", "site": "مول الدلتا التجاري", "issue": "توقف مفاجئ في الدور الثالث", "priority": "طارئ جداً"},
+    ]
+    technical_inspections = []
+
+    # عناصر الواجهة المتغيرة
+    content_area = ft.Column(expand=True, scroll=ft.ScrollMode.AUTO)
+
+    current_user = None
+
+    def build_navigation(role):
+        if role == "مهندس":
+            destinations = [
+                ft.NavigationBarDestination(icon=ft.Icons.DASHBOARD, label="المراقبة"),
+                ft.NavigationBarDestination(icon=ft.Icons.BUILD_CIRCLE, label="طلب إصلاح"),
+            ]
+
+            def engineer_nav_change(e):
+                if e.control.selected_index == 0:
+                    show_dashboard()
+                else:
+                    show_add_ticket()
+
+            return ft.NavigationBar(on_change=engineer_nav_change, destinations=destinations)
+
+        destinations = [
+            ft.NavigationBarDestination(icon=ft.Icons.DASHBOARD, label="المراقبة"),
+            ft.NavigationBarDestination(icon=ft.Icons.ENGINEERING, label="المعاينة الفنية"),
+            ft.NavigationBarDestination(icon=ft.Icons.ADD_LOCATION, label="إضافة موقع"),
+            ft.NavigationBarDestination(icon=ft.Icons.ELEVATOR, label="إضافة مصعد"),
+            ft.NavigationBarDestination(icon=ft.Icons.BUILD_CIRCLE, label="طلب إصلاح"),
+            ft.NavigationBarDestination(icon=ft.Icons.MANAGE_ACCOUNTS, label="المستخدمون"),
+        ]
+
+        def admin_nav_change(e):
+            index = e.control.selected_index
+            if index == 0:
+                show_dashboard()
+            elif index == 1:
+                show_technical_inspection()
+            elif index == 2:
+                show_add_site()
+            elif index == 3:
+                show_add_elevator()
+            elif index == 4:
+                show_add_ticket()
+            elif index == 5:
+                show_user_management()
+
+        return ft.NavigationBar(on_change=admin_nav_change, destinations=destinations)
+
+    def show_login(e=None):
+        nonlocal current_user
+        current_user = None
+        username_field = ft.TextField(
+            label="اسم المستخدم",
+            prefix_icon=ft.Icons.PERSON_OUTLINE,
+            border_radius=10,
+        )
+        password_field = ft.TextField(
+            label="كلمة المرور",
+            password=True,
+            can_reveal_password=True,
+            prefix_icon=ft.Icons.LOCK_OUTLINE,
+            border_radius=10,
+        )
+
+        def login(e):
+            nonlocal current_user
+
+            password_field.error_text = None
+            username_field.error_text = None
+
+            username = (username_field.value or "").strip()
+            password = password_field.value or ""
+
+            if not username:
+                username_field.error_text = "أدخل اسم المستخدم"
+            if not password:
+                password_field.error_text = "أدخل كلمة المرور"
+
+            if username and password:
+                user = authenticate_user(username, password)
+                if user:
+                    current_user = user
+                    page.appbar = ft.AppBar(
+                        title=ft.Text(
+                            f"إدارة المصاعد والصيانة - {user['role']}: {user['username']}"
+                        ),
+                        center_title=True,
+                        bgcolor=ft.Colors.BLUE_GREY_900,
+                        actions=[
+                            ft.IconButton(
+                                ft.Icons.LOGOUT,
+                                tooltip="تسجيل الخروج",
+                                on_click=show_login,
+                            )
+                        ],
+                    )
+                    page.navigation_bar = build_navigation(user["role"])
+                    page.controls.clear()
+                    page.add(content_area)
+                    show_dashboard()
+                    return
+
+                password_field.error_text = "اسم المستخدم أو كلمة المرور غير صحيحة"
+
+            page.update()
+
+        password_field.on_submit = login
+
+        page.appbar = None
+        page.navigation_bar = None
+        page.controls.clear()
+        page.add(
+            ft.Container(
+                expand=True,
+                alignment=ft.Alignment.CENTER,
+                padding=24,
+                content=ft.Column(
+                    width=360,
+                    horizontal_alignment=ft.CrossAxisAlignment.STRETCH,
+                    alignment=ft.MainAxisAlignment.CENTER,
+                    controls=[
+                        ft.Icon(ft.Icons.ELEVATOR, size=72, color=ft.Colors.BLUE_300),
+                        ft.Text(
+                            "تسجيل الدخول",
+                            size=28,
+                            weight=ft.FontWeight.BOLD,
+                            text_align=ft.TextAlign.CENTER,
+                        ),
+                        ft.Text(
+                            "نظام إدارة وصيانة المصاعد",
+                            size=13,
+                            color=ft.Colors.GREY_400,
+                            text_align=ft.TextAlign.CENTER,
+                        ),
+                        ft.Container(height=8),
+                        username_field,
+                        password_field,
+                        ft.Button(
+                            "دخول",
+                            icon=ft.Icons.LOGIN,
+                            height=50,
+                            bgcolor=ft.Colors.BLUE_700,
+                            color=ft.Colors.WHITE,
+                            on_click=login,
+                        ),
+                        ft.Text(
+                            "Developed by Eng. Mohamed Samir Ghazi",
+                            size=12,
+                            color=ft.Colors.BLUE_200,
+                            text_align=ft.TextAlign.CENTER,
+                        ),
+                    ],
+                ),
+            )
+        )
+        page.update()
+
+    # --- دالة تحديث شاشة المراقبة الرئيسية ---
+    def show_dashboard(e=None):
+        content_area.controls.clear()
+        
+        # إحصائيات سريعة في الأعلى
+        working_count = sum(1 for el in elevators if el["status"] == "يعمل بكفاءة")
+        broken_count = sum(1 for el in elevators if el["status"] != "يعمل بكفاءة")
+
+        stats_row = ft.Row(
+            controls=[
+                ft.Container(
+                    content=ft.Column([
+                        ft.Text("عدد المواقع", size=11, color=ft.Colors.BLUE_200),
+                        ft.Text(str(len(sites)), size=24, weight=ft.FontWeight.BOLD, color=ft.Colors.BLUE_300),
+                    ], horizontal_alignment=ft.CrossAxisAlignment.CENTER),
+                    bgcolor=ft.Colors.BLUE_GREY_900,
+                    padding=12,
+                    border_radius=12,
+                    expand=True,
+                    on_click=show_sites_data,
+                    ink=True,
+                ),
+                ft.Container(
+                    content=ft.Column([
+                        ft.Text("إجمالي المصاعد", size=11, color=ft.Colors.GREY_400),
+                        ft.Text(str(len(elevators)), size=24, weight=ft.FontWeight.BOLD),
+                    ], horizontal_alignment=ft.CrossAxisAlignment.CENTER),
+                    bgcolor=ft.Colors.BLUE_GREY_900,
+                    padding=12,
+                    border_radius=12,
+                    expand=True,
+                    on_click=show_elevators_data,
+                    ink=True,
+                ),
+                ft.Container(
+                    content=ft.Column([
+                        ft.Text("تعمل بكفاءة", size=11, color=ft.Colors.GREEN_200),
+                        ft.Text(str(working_count), size=24, weight=ft.FontWeight.BOLD, color=ft.Colors.GREEN_400),
+                    ], horizontal_alignment=ft.CrossAxisAlignment.CENTER),
+                    bgcolor=ft.Colors.BLUE_GREY_900,
+                    padding=12,
+                    border_radius=12,
+                    expand=True,
+                    on_click=lambda _: show_elevators_data(status="يعمل بكفاءة"),
+                    ink=True,
+                ),
+                ft.Container(
+                    content=ft.Column([
+                        ft.Text("أعطال / صيانة", size=11, color=ft.Colors.RED_200),
+                        ft.Text(str(broken_count), size=24, weight=ft.FontWeight.BOLD, color=ft.Colors.RED_400),
+                    ], horizontal_alignment=ft.CrossAxisAlignment.CENTER),
+                    bgcolor=ft.Colors.BLUE_GREY_900,
+                    padding=12,
+                    border_radius=12,
+                    expand=True,
+                    on_click=lambda _: show_elevators_data(status="أعطال / صيانة"),
+                    ink=True,
+                ),
+            ]
+        )
+
+        content_area.controls.append(ft.Text("لوحة مراقبة المصاعد الحية", size=20, weight=ft.FontWeight.BOLD))
+        content_area.controls.append(stats_row)
+        content_area.controls.append(ft.Divider(height=20, color=ft.Colors.TRANSPARENT))
+
+        # عرض بطاقات المصاعد
+        for el in elevators:
+            card = ft.Card(
+                content=ft.Container(
+                    padding=15,
+                    content=ft.Column([
+                        ft.Row([
+                            ft.Icon(ft.Icons.ELEVATOR, color=el["color"], size=30),
+                            ft.Column([
+                                ft.Text(f"{el['name']} ({el['id']})", weight=ft.FontWeight.BOLD, size=16),
+                                ft.Text(f"الموقع: {el['site']}", size=12, color=ft.Colors.GREY_400),
+                            ], expand=True),
+                            ft.Container(
+                                content=ft.Text(el["status"], size=12, weight=ft.FontWeight.BOLD, color=ft.Colors.BLACK),
+                                bgcolor=el["color"], padding=ft.Padding.symmetric(horizontal=10, vertical=5), border_radius=8
+                            )
+                        ]),
+                    ])
+                )
+            )
+            content_area.controls.append(card)
+        
+        page.update()
+
+    # --- دالة عرض بيانات المواقع ---
+    def show_sites_data(e=None):
+        content_area.controls.clear()
+        content_area.controls.extend([
+            ft.Row([
+                ft.IconButton(ft.Icons.ARROW_FORWARD, on_click=show_dashboard),
+                ft.Text("بيانات المواقع", size=22, weight=ft.FontWeight.BOLD, expand=True),
+                ft.Container(
+                    content=ft.Text(str(len(sites)), weight=ft.FontWeight.BOLD),
+                    bgcolor=ft.Colors.BLUE_700,
+                    padding=ft.Padding.symmetric(horizontal=12, vertical=6),
+                    border_radius=20,
+                ),
+            ]),
+            ft.Text("جميع المواقع المسجلة في النظام", color=ft.Colors.GREY_400, size=13),
+        ])
+
+        def edit_site(site):
+            name_field = ft.TextField(label="اسم الموقع", value=site["name"], border_radius=10)
+            address_field = ft.TextField(label="عنوان الموقع", value=site["address"], multiline=True, min_lines=2, border_radius=10)
+            client_phone_field = ft.TextField(label="رقم العميل", value=site["client_phone"], keyboard_type=ft.KeyboardType.PHONE, border_radius=10)
+            engineer_phone_field = ft.TextField(label="رقم مهندس الموقع", value=site["engineer_phone"], keyboard_type=ft.KeyboardType.PHONE, border_radius=10)
+            contract_field = ft.Dropdown(
+                label="نوع العقد",
+                value=site["contract"],
+                options=[
+                    ft.dropdown.Option("عقد شامل"),
+                    ft.dropdown.Option("عقد غير شامل"),
+                    ft.dropdown.Option("لا يوجد عقد"),
+                ],
+                border_radius=10,
+            )
+
+            def save_changes(e):
+                if not (name_field.value or "").strip() or not (address_field.value or "").strip():
+                    page.snack_bar = ft.SnackBar(ft.Text("اسم الموقع والعنوان مطلوبان."), bgcolor=ft.Colors.RED_700)
+                    page.snack_bar.open = True
+                    page.update()
+                    return
+                site.update({
+                    "name": name_field.value.strip(),
+                    "address": address_field.value.strip(),
+                    "client_phone": (client_phone_field.value or "").strip(),
+                    "engineer_phone": (engineer_phone_field.value or "").strip(),
+                    "contract": contract_field.value,
+                })
+                page.snack_bar = ft.SnackBar(ft.Text("تم تعديل الموقع بنجاح!"), bgcolor=ft.Colors.GREEN_700)
+                page.snack_bar.open = True
+                show_sites_data()
+
+            content_area.controls.clear()
+            content_area.controls.extend([
+                ft.Row([
+                    ft.IconButton(ft.Icons.ARROW_FORWARD, on_click=show_sites_data),
+                    ft.Text("تعديل الموقع", size=22, weight=ft.FontWeight.BOLD, expand=True),
+                ]),
+                ft.Container(
+                    padding=15,
+                    border_radius=14,
+                    bgcolor=ft.Colors.BLUE_GREY_900,
+                    content=ft.Column([
+                        name_field,
+                        address_field,
+                        client_phone_field,
+                        engineer_phone_field,
+                        contract_field,
+                    ]),
+                ),
+                ft.Button(
+                    "حفظ التعديلات",
+                    icon=ft.Icons.SAVE,
+                    on_click=save_changes,
+                    width=400,
+                    height=52,
+                    bgcolor=ft.Colors.BLUE_700,
+                    color=ft.Colors.WHITE,
+                ),
+            ])
+            page.update()
+
+        def delete_site(site):
+            def cancel_delete(e):
+                dialog.open = False
+                page.update()
+
+            def confirm_delete(e):
+                sites.remove(site)
+                dialog.open = False
+                page.update()
+                page.snack_bar = ft.SnackBar(ft.Text("تم حذف الموقع بنجاح!"), bgcolor=ft.Colors.GREEN_700)
+                page.snack_bar.open = True
+                show_sites_data()
+
+            dialog = ft.AlertDialog(
+                modal=True,
+                title=ft.Text("تأكيد حذف الموقع"),
+                content=ft.Text(f"هل تريد حذف «{site['name']}»؟"),
+                actions=[
+                    ft.Button("إلغاء", on_click=cancel_delete),
+                    ft.Button("حذف", bgcolor=ft.Colors.RED_700, color=ft.Colors.WHITE, on_click=confirm_delete),
+                ],
+            )
+            page.show_dialog(dialog)
+
+        for site in sites:
+            content_area.controls.append(
+                ft.Card(
+                    content=ft.Container(
+                        padding=15,
+                        content=ft.Column([
+                            ft.Row([
+                                ft.Icon(ft.Icons.LOCATION_ON, color=ft.Colors.BLUE_300),
+                                ft.Text(site["name"], weight=ft.FontWeight.BOLD, size=16, expand=True),
+                            ]),
+                            ft.Text(f"العنوان: {site['address']}", size=13),
+                            ft.Text(f"رقم العميل: {site['client_phone'] or 'غير مسجل'}", size=13),
+                            ft.Text(f"رقم مهندس الموقع: {site['engineer_phone'] or 'غير مسجل'}", size=13),
+                            ft.Text(f"نوع العقد: {site['contract']}", size=13),
+                            ft.Row([
+                                ft.Button(
+                                    "تعديل",
+                                    icon=ft.Icons.EDIT,
+                                    on_click=lambda _, current_site=site: edit_site(current_site),
+                                    expand=True,
+                                ),
+                                ft.Button(
+                                    "حذف",
+                                    icon=ft.Icons.DELETE,
+                                    bgcolor=ft.Colors.RED_700,
+                                    color=ft.Colors.WHITE,
+                                    on_click=lambda _, current_site=site: delete_site(current_site),
+                                    expand=True,
+                                ),
+                            ]),
+                        ]),
+                    )
+                )
+            )
+        page.update()
+
+    # --- دالة عرض بيانات المصاعد ---
+    def show_elevators_data(e=None, status=None):
+        content_area.controls.clear()
+        filtered_elevators = (
+            elevators
+            if status is None
+            else [
+                elevator
+                for elevator in elevators
+                if (
+                    elevator["status"] == status
+                    if status == "يعمل بكفاءة"
+                    else elevator["status"] != "يعمل بكفاءة"
+                )
+            ]
+        )
+        page_title = "بيانات المصاعد"
+        page_description = "جميع المصاعد المسجلة في النظام"
+        if status == "يعمل بكفاءة":
+            page_title = "المصاعد التي تعمل بكفاءة"
+            page_description = "المصاعد العاملة بكفاءة الحالية"
+        elif status == "أعطال / صيانة":
+            page_title = "المصاعد المعطلة أو تحت الصيانة"
+            page_description = "المصاعد التي تحتاج إلى متابعة أو إصلاح"
+
+        content_area.controls.extend([
+            ft.Row([
+                ft.IconButton(ft.Icons.ARROW_FORWARD, on_click=show_dashboard),
+                ft.Text(page_title, size=22, weight=ft.FontWeight.BOLD, expand=True),
+                ft.Container(
+                    content=ft.Text(str(len(filtered_elevators)), weight=ft.FontWeight.BOLD),
+                    bgcolor=ft.Colors.BLUE_700,
+                    padding=ft.Padding.symmetric(horizontal=12, vertical=6),
+                    border_radius=20,
+                ),
+            ]),
+            ft.Text(page_description, color=ft.Colors.GREY_400, size=13),
+        ])
+
+        def edit_elevator(elevator):
+            id_field = ft.TextField(label="كود المصعد", value=elevator["id"], border_radius=10)
+            name_field = ft.TextField(label="اسم المصعد", value=elevator["name"], border_radius=10)
+            site_field = ft.Dropdown(
+                label="الموقع",
+                value=elevator["site"],
+                options=[ft.dropdown.Option(site["name"]) for site in sites],
+                border_radius=10,
+            )
+            status_field = ft.Dropdown(
+                label="الحالة",
+                value=elevator["status"],
+                options=[
+                    ft.dropdown.Option("يعمل بكفاءة"),
+                    ft.dropdown.Option("تحت الصيانة"),
+                    ft.dropdown.Option("عطل طارئ"),
+                ],
+                border_radius=10,
+            )
+
+            def save_changes(e):
+                if not (id_field.value or "").strip() or not (name_field.value or "").strip() or not site_field.value:
+                    page.snack_bar = ft.SnackBar(ft.Text("كود المصعد واسم المصعد والموقع مطلوبة."), bgcolor=ft.Colors.RED_700)
+                    page.snack_bar.open = True
+                    page.update()
+                    return
+                elevator.update({
+                    "id": id_field.value.strip(),
+                    "name": name_field.value.strip(),
+                    "site": site_field.value,
+                    "status": status_field.value,
+                    "color": (
+                        ft.Colors.RED_400 if status_field.value == "عطل طارئ"
+                        else ft.Colors.AMBER_400 if status_field.value == "تحت الصيانة"
+                        else ft.Colors.GREEN_400
+                    ),
+                })
+                page.snack_bar = ft.SnackBar(ft.Text("تم تعديل المصعد بنجاح!"), bgcolor=ft.Colors.GREEN_700)
+                page.snack_bar.open = True
+                show_elevators_data()
+
+            content_area.controls.clear()
+            content_area.controls.extend([
+                ft.Row([
+                    ft.IconButton(ft.Icons.ARROW_FORWARD, on_click=show_elevators_data),
+                    ft.Text("تعديل المصعد", size=22, weight=ft.FontWeight.BOLD, expand=True),
+                ]),
+                ft.Container(
+                    padding=15,
+                    border_radius=14,
+                    bgcolor=ft.Colors.BLUE_GREY_900,
+                    content=ft.Column([
+                        id_field,
+                        name_field,
+                        site_field,
+                        status_field,
+                    ]),
+                ),
+                ft.Button(
+                    "حفظ التعديلات",
+                    icon=ft.Icons.SAVE,
+                    on_click=save_changes,
+                    width=400,
+                    height=52,
+                    bgcolor=ft.Colors.BLUE_700,
+                    color=ft.Colors.WHITE,
+                ),
+            ])
+            page.update()
+
+        def delete_elevator(elevator):
+            def cancel_delete(e):
+                dialog.open = False
+                page.update()
+
+            def confirm_delete(e):
+                elevators.remove(elevator)
+                dialog.open = False
+                page.update()
+                page.snack_bar = ft.SnackBar(ft.Text("تم حذف المصعد بنجاح!"), bgcolor=ft.Colors.GREEN_700)
+                page.snack_bar.open = True
+                show_elevators_data()
+
+            dialog = ft.AlertDialog(
+                modal=True,
+                title=ft.Text("تأكيد حذف المصعد"),
+                content=ft.Text(f"هل تريد حذف «{elevator['name']}»؟"),
+                actions=[
+                    ft.Button("إلغاء", on_click=cancel_delete),
+                    ft.Button("حذف", bgcolor=ft.Colors.RED_700, color=ft.Colors.WHITE, on_click=confirm_delete),
+                ],
+            )
+            page.show_dialog(dialog)
+
+        for elevator in filtered_elevators:
+            content_area.controls.append(
+                ft.Card(
+                    content=ft.Container(
+                        padding=15,
+                        content=ft.Column([
+                            ft.Row([
+                                ft.Icon(ft.Icons.ELEVATOR, color=elevator["color"], size=28),
+                                ft.Text(
+                                    f"{elevator['name']} ({elevator['id']})",
+                                    weight=ft.FontWeight.BOLD,
+                                    size=16,
+                                    expand=True,
+                                ),
+                            ]),
+                            ft.Text(f"الموقع: {elevator['site']}", size=13),
+                            ft.Text(f"الحالة: {elevator['status']}", size=13, color=elevator["color"]),
+                            ft.Row([
+                                ft.Button(
+                                    "تعديل",
+                                    icon=ft.Icons.EDIT,
+                                    on_click=lambda _, current_elevator=elevator: edit_elevator(current_elevator),
+                                    expand=True,
+                                ),
+                                ft.Button(
+                                    "حذف",
+                                    icon=ft.Icons.DELETE,
+                                    bgcolor=ft.Colors.RED_700,
+                                    color=ft.Colors.WHITE,
+                                    on_click=lambda _, current_elevator=elevator: delete_elevator(current_elevator),
+                                    expand=True,
+                                ),
+                            ]),
+                        ]),
+                    )
+                )
+            )
+        page.update()
+
+    # --- دالة شاشة المعاينة الفنية ---
+    def show_technical_inspection(e=None):
+        content_area.controls.clear()
+
+        site_name_field = ft.TextField(label="اسم الموقع", border_radius=10)
+        site_address_field = ft.TextField(label="عنوان الموقع", border_radius=10)
+        client_phone_field = ft.TextField(
+            label="رقم العميل",
+            keyboard_type=ft.KeyboardType.PHONE,
+            border_radius=10,
+        )
+        site_details_field = ft.TextField(
+            label="تفاصيل الموقع",
+            multiline=True,
+            min_lines=5,
+            expand=True,
+            border_radius=10,
+        )
+        def save_inspection(e):
+            technical_inspections.append({
+                "site_name": (site_name_field.value or "").strip(),
+                "site_address": (site_address_field.value or "").strip(),
+                "client_phone": (client_phone_field.value or "").strip(),
+                "site_details": (site_details_field.value or "").strip(),
+            })
+            page.snack_bar = ft.SnackBar(
+                ft.Text("تم حفظ المعاينة الفنية بنجاح!"),
+                bgcolor=ft.Colors.GREEN_700,
+            )
+            page.snack_bar.open = True
+            show_dashboard()
+
+        content_area.controls.extend([
+            ft.Text("المعاينة الفنية", size=22, weight=ft.FontWeight.BOLD),
+            ft.Text("أدخل بيانات الموقع المطلوب معاينته", color=ft.Colors.GREY_400, size=13),
+            ft.Container(
+                padding=15,
+                border_radius=14,
+                bgcolor=ft.Colors.BLUE_GREY_900,
+                content=ft.Column([
+                    ft.Row([
+                        ft.Icon(ft.Icons.LOCATION_ON, color=ft.Colors.BLUE_300),
+                        ft.Text("بيانات الموقع", weight=ft.FontWeight.BOLD, size=16),
+                    ]),
+                    ft.Row(
+                        vertical_alignment=ft.CrossAxisAlignment.START,
+                        controls=[
+                            ft.Column(
+                                expand=True,
+                                spacing=10,
+                                controls=[
+                                    site_name_field,
+                                    client_phone_field,
+                                ],
+                            ),
+                            ft.Column(
+                                expand=True,
+                                spacing=10,
+                                controls=[
+                                    site_address_field,
+                                    site_details_field,
+                                ],
+                            ),
+                        ],
+                    ),
+                ]),
+            ),
+            ft.Button(
+                "حفظ المعاينة الفنية",
+                icon=ft.Icons.SAVE,
+                on_click=save_inspection,
+                width=400,
+                height=52,
+                bgcolor=ft.Colors.BLUE_700,
+                color=ft.Colors.WHITE,
+            ),
+        ])
+        page.update()
+
+    # --- دالة شاشة إضافة موقع جديد ---
+    def show_add_site(e=None):
+        content_area.controls.clear()
+        site_name_field = ft.TextField(label="اسم الموقع", border_radius=10)
+        site_address_field = ft.TextField(label="عنوان الموقع", multiline=True, min_lines=2, border_radius=10)
+        client_phone_field = ft.TextField(label="رقم العميل", keyboard_type=ft.KeyboardType.PHONE, border_radius=10)
+        engineer_phone_field = ft.TextField(label="رقم مهندس الموقع", keyboard_type=ft.KeyboardType.PHONE, border_radius=10)
+        contract_dropdown = ft.Dropdown(
+            label="نوع العقد",
+            options=[
+                ft.dropdown.Option("عقد شامل"),
+                ft.dropdown.Option("عقد غير شامل"),
+                ft.dropdown.Option("لا يوجد عقد"),
+            ],
+            border_radius=10,
+        )
+        inspection_field = ft.TextField(
+            label="المعاينة الفنية وقطع الغيار المطلوبة (اختياري)",
+            multiline=True,
+            min_lines=3,
+            border_radius=10,
+        )
+        repair_data_field = ft.TextField(
+            label="بيانات إصلاح المصعد",
+            multiline=True,
+            min_lines=3,
+            border_radius=10,
+        )
+        repair_request_field = ft.TextField(
+            label="طلب إصلاح المصعد",
+            multiline=True,
+            min_lines=3,
+            border_radius=10,
+        )
+
+        def save_site(e):
+            required_fields = (
+                site_name_field,
+                site_address_field,
+                client_phone_field,
+                engineer_phone_field,
+            )
+            missing_field = next((field for field in required_fields if not (field.value or "").strip()), None)
+            if missing_field or not contract_dropdown.value:
+                if missing_field:
+                    missing_field.error_text = "هذا الحقل مطلوب"
+                    missing_field.update()
+                if not contract_dropdown.value:
+                    contract_dropdown.error_text = "اختر نوع العقد"
+                    contract_dropdown.update()
+                page.snack_bar = ft.SnackBar(ft.Text("يرجى إكمال الحقول المطلوبة."), bgcolor=ft.Colors.RED_700)
+                page.snack_bar.open = True
+                page.update()
+                return
+
+            if any(site["name"].strip() == (site_name_field.value or "").strip() for site in sites):
+                site_name_field.error_text = "اسم الموقع موجود بالفعل"
+                site_name_field.update()
+                page.snack_bar = ft.SnackBar(ft.Text("اسم الموقع موجود بالفعل."), bgcolor=ft.Colors.RED_700)
+                page.snack_bar.open = True
+                page.update()
+                return
+
+            sites.append({
+                "name": site_name_field.value.strip(),
+                "address": (site_address_field.value or "").strip(),
+                "client_phone": (client_phone_field.value or "").strip(),
+                "engineer_phone": (engineer_phone_field.value or "").strip(),
+                "contract": contract_dropdown.value,
+                "inspection": (inspection_field.value or "").strip(),
+                "repair_data": (repair_data_field.value or "").strip(),
+                "repair_request": (repair_request_field.value or "").strip(),
+            })
+            page.snack_bar = ft.SnackBar(ft.Text("تم إضافة الموقع بنجاح!"), bgcolor=ft.Colors.GREEN_700)
+            page.snack_bar.open = True
+            show_dashboard()
+
+        content_area.controls.extend([
+            ft.Text("إضافة موقع جديد", size=22, weight=ft.FontWeight.BOLD),
+            ft.Text(
+                "أدخل بيانات الموقع والمصعد بطريقة منظمة",
+                color=ft.Colors.GREY_400,
+                size=13,
+            ),
+            ft.Container(
+                padding=15,
+                border_radius=14,
+                bgcolor=ft.Colors.BLUE_GREY_900,
+                content=ft.Column([
+                    ft.Row([
+                        ft.Icon(ft.Icons.LOCATION_ON, color=ft.Colors.BLUE_300),
+                        ft.Text("البيانات الأساسية", weight=ft.FontWeight.BOLD, size=16),
+                    ]),
+                    ft.Row(
+                        vertical_alignment=ft.CrossAxisAlignment.START,
+                        controls=[
+                            ft.Column(
+                                expand=True,
+                                spacing=10,
+                                controls=[
+                                    site_name_field,
+                                    client_phone_field,
+                                    contract_dropdown,
+                                ],
+                            ),
+                            ft.Column(
+                                expand=True,
+                                spacing=10,
+                                controls=[
+                                    site_address_field,
+                                    engineer_phone_field,
+                                ],
+                            ),
+                        ],
+                    ),
+                ]),
+            ),
+            ft.Container(
+                padding=15,
+                border_radius=14,
+                bgcolor=ft.Colors.BLUE_GREY_900,
+                content=ft.Column([
+                    ft.Row([
+                        ft.Icon(ft.Icons.CONSTRUCTION, color=ft.Colors.AMBER_300),
+                        ft.Text("بيانات الصيانة والمعاينة", weight=ft.FontWeight.BOLD, size=16),
+                    ]),
+                    ft.Row(
+                        vertical_alignment=ft.CrossAxisAlignment.START,
+                        controls=[
+                            ft.Column(
+                                expand=True,
+                                spacing=10,
+                                controls=[
+                                    inspection_field,
+                                    repair_request_field,
+                                ],
+                            ),
+                            ft.Column(
+                                expand=True,
+                                spacing=10,
+                                controls=[repair_data_field],
+                            ),
+                        ],
+                    ),
+                ]),
+            ),
+            ft.Button(
+                "حفظ الموقع",
+                icon=ft.Icons.ADD_LOCATION_ALT,
+                on_click=save_site,
+                width=400,
+                height=52,
+                bgcolor=ft.Colors.BLUE_700,
+                color=ft.Colors.WHITE,
+            ),
+        ])
+        page.update()
+
+    # --- دالة شاشة إضافة مصعد جديد ---
+    def show_add_elevator(e=None):
+        content_area.controls.clear()
+        el_id_field = ft.TextField(label="كود المصعد (مثال: ELV-04)", border_radius=10)
+        el_name_field = ft.TextField(label="اسم المصعد (مثال: مصعد الواجهة)", border_radius=10)
+        site_dropdown = ft.Dropdown(
+            label="اختر الموقع التابع له",
+            options=[ft.dropdown.Option(site["name"]) for site in sites],
+            border_radius=10
+        )
+        status_dropdown = ft.Dropdown(
+            label="الحالة الحالية",
+            value="يعمل بكفاءة",
+            options=[
+                ft.dropdown.Option("يعمل بكفاءة"),
+                ft.dropdown.Option("تحت الصيانة"),
+                ft.dropdown.Option("عطل طارئ"),
+            ],
+            border_radius=10
+        )
+        elevator_type = ft.Dropdown(
+            label="نوع المصعد",
+            options=[
+                ft.dropdown.Option("Gearbox"),
+                ft.dropdown.Option("Gearless"),
+                ft.dropdown.Option("رافعة"),
+                ft.dropdown.Option("هيدروليك"),
+            ],
+            border_radius=10,
+        )
+        brand_field = ft.TextField(label="Brand", border_radius=10)
+        door_type = ft.Dropdown(
+            label="نوع الباب",
+            options=[
+                ft.dropdown.Option("داخلى"),
+                ft.dropdown.Option("بدون باب داخلى"),
+                ft.dropdown.Option("باب فولدنج"),
+                ft.dropdown.Option("خارجى"),
+                ft.dropdown.Option("أوتوماتك"),
+            ],
+            border_radius=10,
+        )
+        control_type = ft.Dropdown(
+            label="نوع الكنترول",
+            options=[
+                ft.dropdown.Option("3VF (Inverter)"),
+                ft.dropdown.Option("سرعتين"),
+                ft.dropdown.Option("Complete Package"),
+            ],
+            border_radius=10,
+        )
+        machine_and_rope_field = ft.TextField(label="نوع الماكينة وعدد الأحبال", border_radius=10)
+        buttons_type_field = ft.TextField(label="نوع الزراير", border_radius=10)
+        shaft_length_field = ft.TextField(label="طول البئر", border_radius=10)
+        shaft_width_field = ft.TextField(label="عرض البئر", border_radius=10)
+        shaft_depth_field = ft.TextField(label="عمق البئر", border_radius=10)
+        cabin_dbg_field = ft.TextField(label="DBG الكابينة + مقاس الدليل", border_radius=10)
+        counterweight_dbg_field = ft.TextField(label="DBG الثقل + مقاس الدليل", border_radius=10)
+        door_opening_field = ft.TextField(label="مقاس فتحة الباب", border_radius=10)
+        suspension_type = ft.Dropdown(
+            label="نظام التعليق",
+            options=[
+                ft.dropdown.Option("مباشر"),
+                ft.dropdown.Option("غير مباشر 1×1"),
+                ft.dropdown.Option("غير مباشر 2×2"),
+            ],
+            border_radius=10,
+        )
+
+        def save_elevator(e):
+            if el_id_field.value and el_name_field.value and site_dropdown.value:
+                color = ft.Colors.GREEN_400
+                if status_dropdown.value == "عطل طارئ":
+                    color = ft.Colors.RED_400
+                elif status_dropdown.value == "تحت الصيانة":
+                    color = ft.Colors.AMBER_400
+
+                elevators.append({
+                    "id": el_id_field.value,
+                    "name": el_name_field.value,
+                    "site": site_dropdown.value,
+                    "status": status_dropdown.value,
+                    "color": color,
+                    "elevator_type": elevator_type.value or "",
+                    "brand": (brand_field.value or "").strip(),
+                    "door_type": door_type.value or "",
+                    "control_type": control_type.value or "",
+                    "machine_and_rope": (machine_and_rope_field.value or "").strip(),
+                    "buttons_type": (buttons_type_field.value or "").strip(),
+                    "shaft_length": (shaft_length_field.value or "").strip(),
+                    "shaft_width": (shaft_width_field.value or "").strip(),
+                    "shaft_depth": (shaft_depth_field.value or "").strip(),
+                    "cabin_dbg": (cabin_dbg_field.value or "").strip(),
+                    "counterweight_dbg": (counterweight_dbg_field.value or "").strip(),
+                    "door_opening": (door_opening_field.value or "").strip(),
+                    "suspension_type": suspension_type.value or "",
+                })
+                page.snack_bar = ft.SnackBar(ft.Text("تم تسجيل المصعد بنجاح!"), bgcolor=ft.Colors.GREEN_700)
+                page.snack_bar.open = True
+                show_dashboard()
+
+        content_area.controls.extend([
+            ft.Text("إضافة مصعد جديد", size=22, weight=ft.FontWeight.BOLD),
+            ft.Container(
+                padding=15,
+                border_radius=14,
+                bgcolor=ft.Colors.BLUE_GREY_900,
+                content=ft.Row(
+                    vertical_alignment=ft.CrossAxisAlignment.START,
+                    controls=[
+                        ft.Column(
+                            expand=True,
+                            spacing=10,
+                            controls=[
+                                el_id_field,
+                                site_dropdown,
+                                elevator_type,
+                                door_type,
+                                machine_and_rope_field,
+                                shaft_length_field,
+                                shaft_depth_field,
+                                counterweight_dbg_field,
+                                suspension_type,
+                            ],
+                        ),
+                        ft.Column(
+                            expand=True,
+                            spacing=10,
+                            controls=[
+                                el_name_field,
+                                status_dropdown,
+                                brand_field,
+                                control_type,
+                                buttons_type_field,
+                                shaft_width_field,
+                                cabin_dbg_field,
+                                door_opening_field,
+                            ],
+                        ),
+                    ],
+                ),
+            ),
+            ft.Button("إضافة المصعد للنظام", icon=ft.Icons.ELEVATOR, on_click=save_elevator, width=400, height=50)
+        ])
+        page.update()
+
+    # --- دالة شاشة إضافة طلب إصلاح جديد ---
+    def show_add_ticket(e=None):
+        content_area.controls.clear()
+        elevator_dropdown = ft.Dropdown(
+            label="اختر المصعد المعطل",
+            options=[ft.dropdown.Option(f"{el['name']} ({el['id']})") for el in elevators],
+            border_radius=10
+        )
+        issue_field = ft.TextField(label="وصف العطل", multiline=True, min_lines=3, border_radius=10)
+        priority_dropdown = ft.Dropdown(
+            label="درجة الأهمية",
+            value="عادي",
+            options=[
+                ft.dropdown.Option("طارئ جداً (احتجاز / توقف تام)"),
+                ft.dropdown.Option("عاجل"),
+                ft.dropdown.Option("صيانة دورية / عادي"),
+            ],
+            border_radius=10
+        )
+
+        def save_ticket(e):
+            if elevator_dropdown.value and issue_field.value:
+                # تحديث حالة المصعد تلقائياً عند فتح بلاغ عطل
+                for el in elevators:
+                    if f"{el['name']} ({el['id']})" == elevator_dropdown.value:
+                        el["status"] = "عطل طارئ" if "طارئ" in priority_dropdown.value else "تحت الصيانة"
+                        el["color"] = ft.Colors.RED_400 if "طارئ" in priority_dropdown.value else ft.Colors.AMBER_400
+                        site_name = el["site"]
+                        break
+
+                tickets.append({
+                    "elevator": elevator_dropdown.value,
+                    "site": site_name,
+                    "issue": issue_field.value,
+                    "priority": priority_dropdown.value
+                })
+                page.snack_bar = ft.SnackBar(ft.Text("تم إرسال بلاغ الإصلاح وتحديث حالة المصعد!"), bgcolor=ft.Colors.ORANGE_700)
+                page.snack_bar.open = True
+                show_dashboard()
+
+        content_area.controls.extend([
+            ft.Text("فتح طلب إصلاح جديد", size=20, weight=ft.FontWeight.BOLD),
+            elevator_dropdown,
+            priority_dropdown,
+            issue_field,
+            ft.Button("إرسال طلب الإصلاح", icon=ft.Icons.BUILD, on_click=save_ticket, bgcolor=ft.Colors.RED_700, color=ft.Colors.WHITE, width=400, height=50),
+            ft.Divider(height=20),
+            ft.Text("البلاغات المفتوحة حالياً:", size=16, weight=ft.FontWeight.BOLD),
+        ])
+
+        for ticket in tickets:
+            content_area.controls.append(
+                ft.Container(
+                    content=ft.Column([
+                        ft.Text(
+                            f"{ticket['elevator']} - [{ticket['priority']}]",
+                            weight=ft.FontWeight.BOLD,
+                            color=ft.Colors.AMBER_300,
+                        ),
+                        ft.Text(f"الموقع: {ticket['site']}", size=12),
+                        ft.Text(f"العطل: {ticket['issue']}", size=13),
+                    ]),
+                    bgcolor=ft.Colors.BLUE_GREY_900,
+                    padding=10,
+                    border_radius=8,
+                )
+            )
+        page.update()
+
+    def show_user_management(e=None):
+        if not current_user or current_user["role"] != "مدير":
+            show_dashboard()
+            return
+
+        content_area.controls.clear()
+        username_field = ft.TextField(label="اسم المستخدم", border_radius=10)
+        password_field = ft.TextField(
+            label="كلمة المرور",
+            password=True,
+            can_reveal_password=True,
+            border_radius=10,
+        )
+        role_field = ft.Dropdown(
+            label="الدور",
+            value="مهندس",
+            options=[
+                ft.dropdown.Option("مدير"),
+                ft.dropdown.Option("مهندس"),
+            ],
+            border_radius=10,
+        )
+
+        def refresh_users():
+            content_area.controls.clear()
+            content_area.controls.extend([
+                ft.Text("إدارة المستخدمين", size=22, weight=ft.FontWeight.BOLD),
+                ft.Container(
+                    padding=15,
+                    border_radius=14,
+                    bgcolor=ft.Colors.BLUE_GREY_900,
+                    content=ft.Column([
+                        username_field,
+                        password_field,
+                        role_field,
+                        ft.Button(
+                            "إنشاء مستخدم",
+                            icon=ft.Icons.PERSON_ADD,
+                            bgcolor=ft.Colors.BLUE_700,
+                            color=ft.Colors.WHITE,
+                            on_click=create_account,
+                            width=400,
+                            height=50,
+                        ),
+                    ]),
+                ),
+                ft.Text("الحسابات المسجلة", size=16, weight=ft.FontWeight.BOLD),
+            ])
+
+            for user_id, username, role, active in list_users():
+                is_current_admin = username == current_user["username"]
+                content_area.controls.append(
+                    ft.Container(
+                        padding=12,
+                        border_radius=10,
+                        bgcolor=ft.Colors.BLUE_GREY_900,
+                        content=ft.Row([
+                            ft.Column([
+                                ft.Text(username, weight=ft.FontWeight.BOLD),
+                                ft.Text(
+                                    f"الدور: {role} - {'نشط' if active else 'معطل'}",
+                                    size=12,
+                                    color=ft.Colors.GREEN_300 if active else ft.Colors.RED_300,
+                                ),
+                            ], expand=True),
+                            ft.IconButton(
+                                ft.Icons.PERSON_OFF if active else ft.Icons.PERSON,
+                                tooltip="تعطيل" if active else "تفعيل",
+                                disabled=is_current_admin,
+                                on_click=lambda _, uid=user_id, state=bool(active): toggle_user(uid, not state),
+                            ),
+                        ]),
+                    )
+                )
+            page.update()
+
+        def create_account(e):
+            username = (username_field.value or "").strip().lower()
+            password = password_field.value or ""
+            success, message = create_user(username, password, role_field.value)
+            username_field.error_text = None
+            password_field.error_text = None
+
+            if not success:
+                if "اسم المستخدم" in message:
+                    username_field.error_text = message
+                else:
+                    password_field.error_text = message
+
+            page.snack_bar = ft.SnackBar(
+                ft.Text(message),
+                bgcolor=ft.Colors.GREEN_700 if success else ft.Colors.RED_700,
+            )
+            page.snack_bar.open = True
+            if success:
+                username_field.value = ""
+                password_field.value = ""
+                refresh_users()
+            else:
+                page.update()
+
+        def toggle_user(user_id, active):
+            set_user_active(user_id, active)
+            refresh_users()
+
+        refresh_users()
+
+    # شريط التنقل الافتراضي قبل تسجيل الدخول
+    navigation_bar = build_navigation("مدير")
+
+    appbar = ft.AppBar(
+        title=ft.Text("إدارة المصاعد والصيانة"),
+        center_title=True,
+        bgcolor=ft.Colors.BLUE_GREY_900,
+        actions=[
+            ft.IconButton(
+                ft.Icons.LOGOUT,
+                tooltip="تسجيل الخروج",
+                on_click=show_login,
+            )
+        ],
+    )
+
+    show_login()
+
+
+if __name__ == "__main__":
+    ft.run(main)

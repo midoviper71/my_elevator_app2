@@ -1,0 +1,9 @@
+[project]
+name = "elevator-app"
+version = "1.0.0"
+description = "تطبيق إدارة وصيانة المصاعد"
+dependencies = ["flet"]
+
+[tool.flet]
+org = "com.example"
+product = "إدارة المصاعد"
