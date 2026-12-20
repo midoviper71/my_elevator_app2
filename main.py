@@ -626,6 +626,10 @@ def main(page: ft.Page):
                             ft.Text(f"العنوان: {site['address']}", size=13),
                             ft.Text(f"رقم العميل: {site['client_phone'] or 'غير مسجل'}", size=13),
                             ft.Text(f"رقم مهندس الموقع: {site['engineer_phone'] or 'غير مسجل'}", size=13),
+                            ft.Text(
+                                f"عدد المصاعد: {sum(1 for elevator in elevators if elevator['site'] == site['name'])}",
+                                size=13,
+                            ),
                             ft.Text(f"نوع العقد: {site['contract']}", size=13),
                             ft.Row([
                                 ft.Button(
@@ -836,6 +840,10 @@ def main(page: ft.Page):
             ])
             page.update()
 
+        action_button_style = ft.ButtonStyle(
+            padding=ft.Padding.symmetric(horizontal=3, vertical=3),
+            icon_size=13,
+        )
         for elevator in filtered_elevators:
             content_area.controls.append(
                 ft.Card(
@@ -855,26 +863,32 @@ def main(page: ft.Page):
                             ft.Text(f"الحالة: {elevator['status']}", size=13, color=elevator["color"]),
                             ft.Row([
                                 ft.Button(
-                                    "تعديل",
+                                    ft.Text("تعديل", size=11, max_lines=1, no_wrap=True),
                                     icon=ft.Icons.EDIT,
                                     on_click=lambda _, current_elevator=elevator: edit_elevator(current_elevator),
                                     expand=True,
+                                    height=34,
+                                    style=action_button_style,
                                 ),
                                 ft.Button(
-                                    "عرض",
+                                    ft.Text("عرض", size=11, max_lines=1, no_wrap=True),
                                     icon=ft.Icons.VISIBILITY,
                                     on_click=lambda _, current_elevator=elevator: view_elevator(current_elevator),
                                     expand=True,
+                                    height=34,
+                                    style=action_button_style,
                                 ),
                                 ft.Button(
-                                    "حذف",
+                                    ft.Text("حذف", size=11, max_lines=1, no_wrap=True),
                                     icon=ft.Icons.DELETE,
                                     bgcolor=ft.Colors.RED_700,
                                     color=ft.Colors.WHITE,
                                     on_click=lambda _, current_elevator=elevator: delete_elevator(current_elevator),
                                     expand=True,
+                                    height=34,
+                                    style=action_button_style,
                                 ),
-                            ]),
+                            ], spacing=4),
                         ]),
                     )
                 )
