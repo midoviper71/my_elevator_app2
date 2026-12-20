@@ -60,6 +60,41 @@ def elevator_color(status):
     return ft.Colors.GREEN_400
 
 
+def is_repair_ticket_closed(ticket):
+    return str(ticket.get("status") or "").strip() == "مغلق"
+
+
+def update_elevator_repair_tickets(
+    tickets,
+    elevator,
+    elevator_status,
+    previous_id=None,
+    previous_label=None,
+):
+    if elevator_status == "يعمل بكفاءة":
+        ticket_status = "مغلق"
+    elif elevator_status in ("تحت الصيانة", "عطل طارئ"):
+        ticket_status = "مفتوح"
+    else:
+        return
+
+    elevator_ids = {elevator["id"]}
+    if previous_id is not None:
+        elevator_ids.add(previous_id)
+    current_label = f"{elevator['name']} ({elevator['id']})"
+    elevator_labels = {current_label}
+    if previous_label is not None:
+        elevator_labels.add(previous_label)
+    for ticket in tickets:
+        if (
+            ticket.get("elevator_id") in elevator_ids
+            or ticket.get("elevator") in elevator_labels
+        ):
+            ticket["elevator_id"] = elevator["id"]
+            ticket["elevator"] = current_label
+            ticket["status"] = ticket_status
+
+
 def load_app_data(default_data):
     with closing(sqlite3.connect(DB_PATH)) as connection:
         with connection:
@@ -324,14 +359,28 @@ def main(page: ft.Page):
         username_field = ft.TextField(
             label="اسم المستخدم",
             prefix_icon=ft.Icons.PERSON_OUTLINE,
-            border_radius=10,
+            border=ft.OutlineInputBorder(
+                border_radius=14,
+                side=ft.BorderSide(color=ft.Colors.BLUE_GREY_700),
+            ),
+            filled=True,
+            fill_color=ft.Colors.BLUE_GREY_800,
+            content_padding=16,
+            text_size=15,
         )
         password_field = ft.TextField(
             label="كلمة المرور",
             password=True,
             can_reveal_password=True,
             prefix_icon=ft.Icons.LOCK_OUTLINE,
-            border_radius=10,
+            border=ft.OutlineInputBorder(
+                border_radius=14,
+                side=ft.BorderSide(color=ft.Colors.BLUE_GREY_700),
+            ),
+            filled=True,
+            fill_color=ft.Colors.BLUE_GREY_800,
+            content_padding=16,
+            text_size=15,
         )
 
         def login(e):
@@ -381,45 +430,104 @@ def main(page: ft.Page):
 
         page.appbar = None
         page.navigation_bar = None
+        page.bgcolor = ft.Colors.BLACK
         page.controls.clear()
         page.add(
             ft.Container(
                 expand=True,
                 alignment=ft.Alignment.CENTER,
-                padding=24,
+                padding=20,
                 content=ft.Column(
-                    width=360,
-                    horizontal_alignment=ft.CrossAxisAlignment.STRETCH,
+                    width=400,
+                    horizontal_alignment=ft.CrossAxisAlignment.CENTER,
                     alignment=ft.MainAxisAlignment.CENTER,
+                    spacing=18,
                     controls=[
-                        ft.Icon(ft.Icons.ELEVATOR, size=72, color=ft.Colors.BLUE_300),
-                        ft.Text(
-                            "تسجيل الدخول",
-                            size=28,
-                            weight=ft.FontWeight.BOLD,
-                            text_align=ft.TextAlign.CENTER,
-                        ),
-                        ft.Text(
-                            "نظام إدارة وصيانة المصاعد",
-                            size=13,
-                            color=ft.Colors.GREY_400,
-                            text_align=ft.TextAlign.CENTER,
-                        ),
-                        ft.Container(height=8),
-                        username_field,
-                        password_field,
-                        ft.Button(
-                            "دخول",
-                            icon=ft.Icons.LOGIN,
-                            height=50,
-                            bgcolor=ft.Colors.BLUE_700,
-                            color=ft.Colors.WHITE,
-                            on_click=login,
+                        ft.Container(
+                            width=400,
+                            padding=24,
+                            border_radius=24,
+                            bgcolor=ft.Colors.BLUE_GREY_900,
+                            border=ft.Border.all(1, ft.Colors.BLUE_GREY_800),
+                            shadow=ft.BoxShadow(
+                                blur_radius=28,
+                                color=ft.Colors.BLACK_54,
+                                offset=(0, 8),
+                            ),
+                            content=ft.Column(
+                                horizontal_alignment=ft.CrossAxisAlignment.STRETCH,
+                                spacing=14,
+                                controls=[
+                                    ft.Text(
+                                        "MEGAZONE ELEVATORS",
+                                        size=18,
+                                        weight=ft.FontWeight.BOLD,
+                                        color=ft.Colors.BLUE_200,
+                                        text_align=ft.TextAlign.CENTER,
+                                    ),
+                                    ft.Row(
+                                        alignment=ft.MainAxisAlignment.CENTER,
+                                        controls=[
+                                            ft.Container(
+                                                width=76,
+                                                height=76,
+                                                border_radius=24,
+                                                bgcolor=ft.Colors.BLUE_700,
+                                                alignment=ft.Alignment.CENTER,
+                                                content=ft.Icon(
+                                                    ft.Icons.ELEVATOR,
+                                                    size=42,
+                                                    color=ft.Colors.WHITE,
+                                                ),
+                                            )
+                                        ],
+                                    ),
+                                    ft.Column(
+                                        spacing=6,
+                                        horizontal_alignment=ft.CrossAxisAlignment.CENTER,
+                                        controls=[
+                                            ft.Text(
+                                                "نظام إدارة وصيانة المصاعد",
+                                                size=14,
+                                                color=ft.Colors.BLUE_200,
+                                                text_align=ft.TextAlign.CENTER,
+                                            ),
+                                            ft.Text(
+                                                "سجّل الدخول للمتابعة",
+                                                size=12,
+                                                color=ft.Colors.GREY_400,
+                                                text_align=ft.TextAlign.CENTER,
+                                            ),
+                                        ],
+                                    ),
+                                    username_field,
+                                    password_field,
+                                    ft.Button(
+                                        "تسجيل الدخول",
+                                        icon=ft.Icons.LOGIN,
+                                        height=52,
+                                        bgcolor=ft.Colors.BLUE_600,
+                                        color=ft.Colors.WHITE,
+                                        on_click=login,
+                                        style=ft.ButtonStyle(
+                                            shape=ft.RoundedRectangleBorder(radius=14),
+                                            padding=ft.Padding.symmetric(
+                                                horizontal=20,
+                                                vertical=12,
+                                            ),
+                                            text_style=ft.TextStyle(
+                                                size=16,
+                                                weight=ft.FontWeight.BOLD,
+                                            ),
+                                        ),
+                                    ),
+                                ],
+                            ),
                         ),
                         ft.Text(
                             "Developed by Eng. Mohamed Samir Ghazi",
                             size=12,
-                            color=ft.Colors.BLUE_200,
+                            color=ft.Colors.BLUE_300,
                             text_align=ft.TextAlign.CENTER,
                         ),
                     ],
@@ -712,12 +820,14 @@ def main(page: ft.Page):
                 border_radius=10,
             )
 
-            def save_changes(e):
+            def save_changes(e, repaired=False):
                 if not (id_field.value or "").strip() or not (name_field.value or "").strip() or not site_field.value:
                     page.snack_bar = ft.SnackBar(ft.Text("كود المصعد واسم المصعد والموقع مطلوبة."), bgcolor=ft.Colors.RED_700)
                     page.snack_bar.open = True
                     page.update()
                     return
+                previous_id = elevator["id"]
+                previous_label = f"{elevator['name']} ({elevator['id']})"
                 elevator.update({
                     "id": id_field.value.strip(),
                     "name": name_field.value.strip(),
@@ -725,11 +835,53 @@ def main(page: ft.Page):
                     "status": status_field.value,
                     "color": elevator_color(status_field.value),
                 })
+                update_elevator_repair_tickets(
+                    tickets,
+                    elevator,
+                    status_field.value,
+                    previous_id=previous_id,
+                    previous_label=previous_label,
+                )
                 if not persist_app_data():
                     return
-                page.snack_bar = ft.SnackBar(ft.Text("تم تعديل المصعد بنجاح!"), bgcolor=ft.Colors.GREEN_700)
+                message = (
+                    "تم الإصلاح وإغلاق طلبات الإصلاح المفتوحة."
+                    if repaired
+                    else "تم تعديل المصعد وإغلاق الطلبات المفتوحة إن وجدت."
+                    if status_field.value == "يعمل بكفاءة"
+                    else "تم تعديل المصعد بنجاح!"
+                )
+                page.snack_bar = ft.SnackBar(ft.Text(message), bgcolor=ft.Colors.GREEN_700)
                 page.snack_bar.open = True
                 show_elevators_data()
+
+            def mark_repaired(e):
+                status_field.value = "يعمل بكفاءة"
+                save_changes(e, repaired=True)
+
+            action_buttons = [
+                ft.Button(
+                    "حفظ التعديلات",
+                    icon=ft.Icons.SAVE,
+                    on_click=save_changes,
+                    expand=True,
+                    height=52,
+                    bgcolor=ft.Colors.BLUE_700,
+                    color=ft.Colors.WHITE,
+                )
+            ]
+            if elevator["status"] != "يعمل بكفاءة":
+                action_buttons.append(
+                    ft.Button(
+                        "تم الإصلاح",
+                        icon=ft.Icons.CHECK_CIRCLE,
+                        on_click=mark_repaired,
+                        expand=True,
+                        height=52,
+                        bgcolor=ft.Colors.GREEN_700,
+                        color=ft.Colors.WHITE,
+                    )
+                )
 
             content_area.controls.clear()
             content_area.controls.extend([
@@ -748,15 +900,7 @@ def main(page: ft.Page):
                         status_field,
                     ]),
                 ),
-                ft.Button(
-                    "حفظ التعديلات",
-                    icon=ft.Icons.SAVE,
-                    on_click=save_changes,
-                    width=400,
-                    height=52,
-                    bgcolor=ft.Colors.BLUE_700,
-                    color=ft.Colors.WHITE,
-                ),
+                ft.Row(action_buttons, spacing=8),
             ])
             page.update()
 
@@ -1287,6 +1431,11 @@ def main(page: ft.Page):
             border_radius=10
         )
         issue_field = ft.TextField(label="وصف العطل", multiline=True, min_lines=3, border_radius=10)
+        repair_cost_field = ft.TextField(
+            label="تكلفة الإصلاح",
+            keyboard_type=ft.KeyboardType.NUMBER,
+            border_radius=10,
+        )
         priority_dropdown = ft.Dropdown(
             label="درجة الأهمية",
             value="عادي",
@@ -1300,19 +1449,32 @@ def main(page: ft.Page):
 
         def save_ticket(e):
             if elevator_dropdown.value and issue_field.value:
-                # تحديث حالة المصعد تلقائياً عند فتح بلاغ عطل
-                for el in elevators:
-                    if f"{el['name']} ({el['id']})" == elevator_dropdown.value:
-                        el["status"] = "عطل طارئ" if "طارئ" in priority_dropdown.value else "تحت الصيانة"
-                        el["color"] = ft.Colors.RED_400 if "طارئ" in priority_dropdown.value else ft.Colors.AMBER_400
-                        site_name = el["site"]
-                        break
+                selected_elevator = next(
+                    (
+                        el
+                        for el in elevators
+                        if f"{el['name']} ({el['id']})" == elevator_dropdown.value
+                    ),
+                    None,
+                )
+                if selected_elevator is None:
+                    return
+
+                selected_elevator["status"] = (
+                    "عطل طارئ"
+                    if "طارئ" in priority_dropdown.value
+                    else "تحت الصيانة"
+                )
+                selected_elevator["color"] = elevator_color(selected_elevator["status"])
 
                 tickets.append({
                     "elevator": elevator_dropdown.value,
-                    "site": site_name,
-                    "issue": issue_field.value,
-                    "priority": priority_dropdown.value
+                    "elevator_id": selected_elevator["id"],
+                    "site": selected_elevator["site"],
+                    "issue": issue_field.value.strip(),
+                    "priority": priority_dropdown.value,
+                    "repair_cost": (repair_cost_field.value or "").strip(),
+                    "status": "مفتوح",
                 })
                 if not persist_app_data():
                     return
@@ -1325,28 +1487,64 @@ def main(page: ft.Page):
             elevator_dropdown,
             priority_dropdown,
             issue_field,
+            repair_cost_field,
             ft.Button("إرسال طلب الإصلاح", icon=ft.Icons.BUILD, on_click=save_ticket, bgcolor=ft.Colors.RED_700, color=ft.Colors.WHITE, width=400, height=50),
             ft.Divider(height=20),
-            ft.Text("البلاغات المفتوحة حالياً:", size=16, weight=ft.FontWeight.BOLD),
         ])
 
-        for ticket in tickets:
-            content_area.controls.append(
-                ft.Container(
-                    content=ft.Column([
-                        ft.Text(
-                            f"{ticket['elevator']} - [{ticket['priority']}]",
-                            weight=ft.FontWeight.BOLD,
-                            color=ft.Colors.AMBER_300,
-                        ),
-                        ft.Text(f"الموقع: {ticket['site']}", size=12),
-                        ft.Text(f"العطل: {ticket['issue']}", size=13),
-                    ]),
-                    bgcolor=ft.Colors.BLUE_GREY_900,
-                    padding=10,
-                    border_radius=8,
-                )
+        open_tickets = [
+            ticket for ticket in tickets
+            if not is_repair_ticket_closed(ticket)
+        ]
+        closed_tickets = [
+            ticket for ticket in tickets
+            if is_repair_ticket_closed(ticket)
+        ]
+
+        def ticket_card(ticket):
+            is_closed = is_repair_ticket_closed(ticket)
+            return ft.Container(
+                content=ft.Column([
+                    ft.Text(
+                        f"{ticket.get('elevator', 'مصعد غير معروف')} - [{ticket.get('priority', 'عادي')}]",
+                        weight=ft.FontWeight.BOLD,
+                        color=ft.Colors.GREEN_300 if is_closed else ft.Colors.AMBER_300,
+                    ),
+                    ft.Text(f"الموقع: {ticket.get('site', 'غير مسجل')}", size=12),
+                    ft.Text(f"العطل: {ticket.get('issue', 'غير مسجل')}", size=13),
+                    ft.Text(
+                        f"تكلفة الإصلاح: {ticket.get('repair_cost') or 'غير محددة'}",
+                        size=13,
+                    ),
+                    ft.Text(
+                        f"حالة البلاغ: {'مغلق' if is_closed else 'مفتوح'}",
+                        size=12,
+                    ),
+                ]),
+                bgcolor=ft.Colors.BLUE_GREY_900,
+                padding=10,
+                border_radius=8,
             )
+
+        content_area.controls.append(
+            ft.Text(
+                f"البلاغات المفتوحة حالياً ({len(open_tickets)}):",
+                size=16,
+                weight=ft.FontWeight.BOLD,
+            )
+        )
+        if not open_tickets:
+            content_area.controls.append(ft.Text("لا توجد بلاغات مفتوحة."))
+        for ticket in open_tickets:
+            content_area.controls.append(ticket_card(ticket))
+
+        if closed_tickets:
+            content_area.controls.extend([
+                ft.Divider(height=20),
+                ft.Text("البلاغات المغلقة:", size=16, weight=ft.FontWeight.BOLD),
+            ])
+        for ticket in closed_tickets:
+            content_area.controls.append(ticket_card(ticket))
         page.update()
 
     def show_user_management(e=None):
