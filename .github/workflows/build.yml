@@ -1,4 +1,4 @@
-name: Build Flet APK
+name: Build Android APK & Deploy Firebase Web
 
 on:
   push:
@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
 
 jobs:
-  build-android:
+  build-android-and-web:
     runs-on: ubuntu-latest
     steps:
       - name: تحميل الكود من المستودع
@@ -33,7 +33,7 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r requirements.txt
 
-      - name: بناء ملف APK
+      - name: بناء ملف الأندرويد (APK)
         run: flet build apk --yes --verbose
 
       - name: رفع ملف APK للتحميل
@@ -41,3 +41,15 @@ jobs:
         with:
           name: app-release-apk
           path: build/apk/*.apk
+
+      - name: بناء نسخة الويب (PWA للآيفون)
+        run: flet build web --yes --verbose
+
+      - name: النشر على Firebase Hosting
+        uses: FirebaseExtended/action-hosting-deploy@v0
+        with:
+          repoToken: "${{ secrets.GITHUB_TOKEN }}"
+          firebaseServiceAccount: "${{ secrets.FIREBASE_SERVICE_ACCOUNT }}"
+          channelId: live
+          projectId: elevators-9cf36
+          entryPoint: build/web
