@@ -54,7 +54,8 @@ class FirebaseRESTClient:
 
     def login(self, username, password):
         email = username if "@" in username else f"{username.strip().lower()}@megazone.local"
-        url = f"https://googleapis.com{self.api_key}"
+        base_auth = "https://googleapis.com"
+        url = f"{base_auth}?key={self.api_key}"
         status, data, _ = self._request(
             "POST",
             url,
