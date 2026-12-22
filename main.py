@@ -1,13 +1,24 @@
+import asyncio
 import hashlib
 import hmac
 import json
 import os
 import secrets
-import sqlite3
+try:
+    import sqlite3
+except ImportError:
+    sqlite3 = None
 from contextlib import closing
 from copy import deepcopy
 
 import flet as ft
+
+from firebase_sync import FirebaseConflictError, FirebaseRESTClient, FirebaseSyncError
+
+try:
+    import firebase_config
+except ImportError:
+    firebase_config = None
 
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -20,7 +31,7 @@ if storage_data_dir:
 else:
     DB_PATH = os.path.join(BASE_DIR, "elevator_app.db")
 
-PBKDF2_ITERATIONS = 390000
+PBKDF2_ITERATIONS = 10000
 
 
 def hash_password(password):
@@ -96,6 +107,8 @@ def update_elevator_repair_tickets(
 
 
 def load_app_data(default_data):
+    if sqlite3 is None:
+        return deepcopy(default_data)
     with closing(sqlite3.connect(DB_PATH)) as connection:
         with connection:
             connection.execute(
@@ -130,6 +143,8 @@ def load_app_data(default_data):
 
 
 def save_app_data(data):
+    if sqlite3 is None:
+        return
     data_to_save = deepcopy(data)
     for elevator in data_to_save["elevators"]:
         elevator.pop("color", None)
@@ -245,6 +260,25 @@ def main(page: ft.Page):
     page.window_height = 800
     page.padding = 15
 
+    firebase_values = (
+        firebase_config.FIREBASE_API_KEY,
+        firebase_config.FIREBASE_DATABASE_URL,
+        firebase_config.FIREBASE_FUNCTIONS_URL,
+    ) if firebase_config else ("", "", "")
+    firebase_client = None
+    firebase_setup_error = None
+    if not any(firebase_values):
+        firebase_setup_error = (
+            "المزامنة السحابية غير مهيأة؛ بيانات هذا الجهاز لا تنتقل بين الأجهزة."
+        )
+    elif not all(firebase_values):
+        firebase_setup_error = "إعداد Firebase غير مكتمل في firebase_config.py."
+    else:
+        try:
+            firebase_client = FirebaseRESTClient(*firebase_values)
+        except FirebaseSyncError as error:
+            firebase_setup_error = str(error)
+
     default_app_data = {
         "sites": [
             {"name": "برج النيل - المنصورة", "address": "المنصورة", "client_phone": "", "engineer_phone": "", "contract": "عقد شامل", "inspection": "", "repair_data": "", "repair_request": ""},
@@ -276,18 +310,93 @@ def main(page: ft.Page):
         "technical_inspections": technical_inspections,
     })
 
-    def persist_app_data():
-        nonlocal last_saved_app_data
-        current_data = {
+    def snapshot_app_data():
+        return {
             "sites": sites,
             "elevators": elevators,
             "tickets": tickets,
             "technical_inspections": technical_inspections,
         }
+
+    def replace_app_data(data, etag=None):
+        nonlocal last_saved_app_data
+        required_lists = ("sites", "elevators", "tickets", "technical_inspections")
+        if not isinstance(data, dict) or any(
+            not isinstance(data.get(key), list) for key in required_lists
+        ):
+            raise FirebaseSyncError("بيانات التطبيق المخزنة في Firebase غير صالحة.")
+
+        sites[:] = deepcopy(data["sites"])
+        elevators[:] = deepcopy(data["elevators"])
+        for elevator in elevators:
+            elevator["color"] = elevator_color(elevator["status"])
+        tickets[:] = deepcopy(data["tickets"])
+        technical_inspections[:] = deepcopy(data["technical_inspections"])
+        last_saved_app_data = deepcopy(snapshot_app_data())
+        if firebase_client and etag is not None:
+            firebase_client.app_state_etag = etag
         try:
-            save_app_data(current_data)
+            save_app_data(snapshot_app_data())
+        except (OSError, sqlite3.Error, TypeError, ValueError) as error:
+            print(f"Local cache update failed: {error}")
+            page.snack_bar = ft.SnackBar(
+                ft.Text("تم تحديث البيانات السحابية، لكن تعذر تحديث النسخة المحلية."),
+                bgcolor=ft.Colors.AMBER_700,
+            )
+            page.snack_bar.open = True
+            page.update()
+
+    def persist_app_data():
+        nonlocal last_saved_app_data
+        current_data = snapshot_app_data()
+
+        if firebase_client and firebase_client.is_authenticated:
+            try:
+                firebase_client.save_app_state(current_data)
+            except FirebaseConflictError:
+                try:
+                    remote_data, remote_etag = firebase_client.fetch_app_state()
+                    if remote_data is not None:
+                        replace_app_data(remote_data, remote_etag)
+                except FirebaseSyncError as error:
+                    print(f"Firebase conflict refresh failed: {error}")
+                page.snack_bar = ft.SnackBar(
+                    ft.Text("تغيرت البيانات على جهاز آخر؛ تم تحميل النسخة الأحدث. أعد التعديل."),
+                    bgcolor=ft.Colors.AMBER_700,
+                )
+                page.snack_bar.open = True
+                page.update()
+                return False
+            except FirebaseSyncError as error:
+                sites[:] = deepcopy(last_saved_app_data["sites"])
+                elevators[:] = deepcopy(last_saved_app_data["elevators"])
+                for elevator in elevators:
+                    elevator["color"] = elevator_color(elevator["status"])
+                tickets[:] = deepcopy(last_saved_app_data["tickets"])
+                technical_inspections[:] = deepcopy(
+                    last_saved_app_data["technical_inspections"]
+                )
+                page.snack_bar = ft.SnackBar(
+                    ft.Text(f"تعذر حفظ التعديلات في Firebase: {error}"),
+                    bgcolor=ft.Colors.RED_700,
+                )
+                page.snack_bar.open = True
+                page.update()
+                return False
+
+        try:
+            save_app_data(snapshot_app_data())
         except (OSError, sqlite3.Error, TypeError, ValueError) as error:
             print(f"Application data save failed: {error}")
+            if firebase_client and firebase_client.is_authenticated:
+                page.snack_bar = ft.SnackBar(
+                    ft.Text("تم حفظ البيانات المشتركة، لكن تعذر تحديث النسخة المحلية."),
+                    bgcolor=ft.Colors.AMBER_700,
+                )
+                page.snack_bar.open = True
+                last_saved_app_data = deepcopy(snapshot_app_data())
+                page.update()
+                return True
             sites[:] = deepcopy(last_saved_app_data["sites"])
             elevators[:] = deepcopy(last_saved_app_data["elevators"])
             for elevator in elevators:
@@ -304,13 +413,102 @@ def main(page: ft.Page):
             page.update()
             return False
 
-        last_saved_app_data = deepcopy(current_data)
+        last_saved_app_data = deepcopy(snapshot_app_data())
         return True
 
     # عناصر الواجهة المتغيرة
     content_area = ft.Column(expand=True, scroll=ft.ScrollMode.AUTO)
 
     current_user = None
+    active_screen = "login"
+    pending_remote_data = None
+    sync_generation = 0
+
+    def apply_pending_remote_data():
+        nonlocal pending_remote_data
+        if pending_remote_data is None:
+            return False
+        remote_data, remote_etag = pending_remote_data
+        pending_remote_data = None
+        replace_app_data(remote_data, remote_etag)
+        return True
+
+    def mark_screen(screen):
+        nonlocal active_screen
+        active_screen = screen
+        if screen != "login":
+            apply_pending_remote_data()
+
+    async def sync_cloud_changes(generation):
+        nonlocal pending_remote_data
+        error_notified = False
+        while (
+            generation == sync_generation
+            and current_user is not None
+            and firebase_client
+            and firebase_client.is_authenticated
+        ):
+            await asyncio.sleep(5)
+            if (
+                generation != sync_generation
+                or current_user is None
+                or not firebase_client.is_authenticated
+            ):
+                return
+            try:
+                remote_data, remote_etag = await asyncio.to_thread(
+                    firebase_client.fetch_app_state
+                )
+                error_notified = False
+            except FirebaseSyncError as error:
+                if not error_notified:
+                    page.snack_bar = ft.SnackBar(
+                        ft.Text(f"تعذر تحديث البيانات المشتركة: {error}"),
+                        bgcolor=ft.Colors.AMBER_700,
+                    )
+                    page.snack_bar.open = True
+                    page.update()
+                    error_notified = True
+                continue
+
+            if (
+                generation != sync_generation
+                or current_user is None
+                or not firebase_client.is_authenticated
+            ):
+                return
+            if remote_etag == firebase_client.app_state_etag or remote_data is None:
+                continue
+            has_new_update = (
+                pending_remote_data is None
+                or pending_remote_data[1] != remote_etag
+            )
+            if not has_new_update:
+                continue
+            pending_remote_data = (remote_data, remote_etag)
+
+            if active_screen == "dashboard":
+                apply_pending_remote_data()
+                show_dashboard()
+                page.snack_bar = ft.SnackBar(
+                    ft.Text("تم تحديث البيانات من جهاز آخر."),
+                    bgcolor=ft.Colors.BLUE_700,
+                )
+                page.snack_bar.open = True
+                page.update()
+            else:
+                page.snack_bar = ft.SnackBar(
+                    ft.Text("وصل تحديث من جهاز آخر؛ سيظهر عند الانتقال إلى شاشة أخرى."),
+                    bgcolor=ft.Colors.BLUE_700,
+                )
+                page.snack_bar.open = True
+                page.update()
+
+    def start_cloud_sync():
+        nonlocal sync_generation
+        sync_generation += 1
+        if firebase_client and firebase_client.is_authenticated:
+            page.run_task(sync_cloud_changes, sync_generation)
 
     def build_navigation(role):
         if role == "مهندس":
@@ -354,7 +552,11 @@ def main(page: ft.Page):
         return ft.NavigationBar(on_change=admin_nav_change, destinations=destinations)
 
     def show_login(e=None):
-        nonlocal current_user
+        nonlocal current_user, sync_generation
+        mark_screen("login")
+        sync_generation += 1
+        if firebase_client:
+            firebase_client.logout()
         current_user = None
         username_field = ft.TextField(
             label="اسم المستخدم",
@@ -398,7 +600,33 @@ def main(page: ft.Page):
                 password_field.error_text = "أدخل كلمة المرور"
 
             if username and password:
-                user = authenticate_user(username, password)
+                user = None
+                if firebase_client:
+                    try:
+                        user = firebase_client.login(username, password)
+                        remote_data, remote_etag = firebase_client.fetch_app_state()
+                        if remote_data is None:
+                            firebase_client.app_state_etag = remote_etag
+                            try:
+                                firebase_client.save_app_state(snapshot_app_data())
+                            except FirebaseConflictError:
+                                remote_data, remote_etag = firebase_client.fetch_app_state()
+                            else:
+                                remote_data = snapshot_app_data()
+                                remote_etag = firebase_client.app_state_etag
+                        if remote_data is None:
+                            raise FirebaseSyncError(
+                                "لم يتم العثور على بيانات مشتركة في قاعدة Firebase."
+                            )
+                        replace_app_data(remote_data, remote_etag)
+                    except FirebaseSyncError as error:
+                        firebase_client.logout()
+                        password_field.error_text = str(error)
+                        page.update()
+                        return
+                else:
+                    user = authenticate_user(username, password)
+
                 if user:
                     current_user = user
                     page.appbar = ft.AppBar(
@@ -420,6 +648,15 @@ def main(page: ft.Page):
                     page.controls.clear()
                     page.add(content_area)
                     show_dashboard()
+                    if firebase_client:
+                        start_cloud_sync()
+                    elif firebase_setup_error:
+                        page.snack_bar = ft.SnackBar(
+                            ft.Text(firebase_setup_error),
+                            bgcolor=ft.Colors.AMBER_700,
+                        )
+                        page.snack_bar.open = True
+                        page.update()
                     return
 
                 password_field.error_text = "اسم المستخدم أو كلمة المرور غير صحيحة"
@@ -525,6 +762,12 @@ def main(page: ft.Page):
                             ),
                         ),
                         ft.Text(
+                            firebase_setup_error or "",
+                            size=11,
+                            color=ft.Colors.AMBER_300,
+                            text_align=ft.TextAlign.CENTER,
+                        ),
+                        ft.Text(
                             "Developed by Eng. Mohamed Samir Ghazi",
                             size=12,
                             color=ft.Colors.BLUE_300,
@@ -538,6 +781,7 @@ def main(page: ft.Page):
 
     # --- دالة تحديث شاشة المراقبة الرئيسية ---
     def show_dashboard(e=None):
+        mark_screen("dashboard")
         content_area.controls.clear()
         
         # إحصائيات سريعة في الأعلى
@@ -615,6 +859,7 @@ def main(page: ft.Page):
 
     # --- دالة عرض بيانات المواقع ---
     def show_sites_data(e=None):
+        mark_screen("other")
         content_area.controls.clear()
         content_area.controls.extend([
             ft.Row([
@@ -763,6 +1008,7 @@ def main(page: ft.Page):
 
     # --- دالة عرض بيانات المصاعد ---
     def show_elevators_data(e=None, status=None):
+        mark_screen("other")
         content_area.controls.clear()
         filtered_elevators = (
             elevators
@@ -1041,6 +1287,7 @@ def main(page: ft.Page):
 
     # --- دالة شاشة المعاينة الفنية ---
     def show_technical_inspection(e=None):
+        mark_screen("other")
         content_area.controls.clear()
 
         site_name_field = ft.TextField(label="اسم الموقع", border_radius=10)
@@ -1122,6 +1369,7 @@ def main(page: ft.Page):
 
     # --- دالة شاشة إضافة موقع جديد ---
     def show_add_site(e=None):
+        mark_screen("other")
         content_area.controls.clear()
         site_name_field = ft.TextField(label="اسم الموقع", border_radius=10)
         site_address_field = ft.TextField(label="عنوان الموقع", multiline=True, min_lines=2, border_radius=10)
@@ -1282,6 +1530,7 @@ def main(page: ft.Page):
 
     # --- دالة شاشة إضافة مصعد جديد ---
     def show_add_elevator(e=None):
+        mark_screen("other")
         content_area.controls.clear()
         el_id_field = ft.TextField(label="كود المصعد (مثال: ELV-04)", border_radius=10)
         el_name_field = ft.TextField(label="اسم المصعد (مثال: مصعد الواجهة)", border_radius=10)
@@ -1424,6 +1673,7 @@ def main(page: ft.Page):
 
     # --- دالة شاشة إضافة طلب إصلاح جديد ---
     def show_add_ticket(e=None):
+        mark_screen("other")
         content_area.controls.clear()
         elevator_dropdown = ft.Dropdown(
             label="اختر المصعد المعطل",
@@ -1548,6 +1798,7 @@ def main(page: ft.Page):
         page.update()
 
     def show_user_management(e=None):
+        mark_screen("other")
         if not current_user or current_user["role"] != "مدير":
             show_dashboard()
             return
@@ -1571,6 +1822,28 @@ def main(page: ft.Page):
         )
 
         def refresh_users():
+            if firebase_client and firebase_client.is_authenticated:
+                try:
+                    remote_users = firebase_client.list_users()
+                    user_rows = [
+                        (
+                            user["id"],
+                            user["username"],
+                            user["role"],
+                            user.get("active", True),
+                        )
+                        for user in remote_users
+                    ]
+                except (KeyError, FirebaseSyncError) as error:
+                    user_rows = []
+                    page.snack_bar = ft.SnackBar(
+                        ft.Text(f"تعذر تحميل المستخدمين من Firebase: {error}"),
+                        bgcolor=ft.Colors.RED_700,
+                    )
+                    page.snack_bar.open = True
+            else:
+                user_rows = list_users()
+
             content_area.controls.clear()
             content_area.controls.extend([
                 ft.Text("إدارة المستخدمين", size=22, weight=ft.FontWeight.BOLD),
@@ -1596,7 +1869,7 @@ def main(page: ft.Page):
                 ft.Text("الحسابات المسجلة", size=16, weight=ft.FontWeight.BOLD),
             ])
 
-            for user_id, username, role, active in list_users():
+            for user_id, username, role, active in user_rows:
                 is_current_admin = username == current_user["username"]
                 content_area.controls.append(
                     ft.Container(
@@ -1626,7 +1899,14 @@ def main(page: ft.Page):
         def create_account(e):
             username = (username_field.value or "").strip().lower()
             password = password_field.value or ""
-            success, message = create_user(username, password, role_field.value)
+            if firebase_client and firebase_client.is_authenticated:
+                try:
+                    firebase_client.create_user(username, password, role_field.value)
+                    success, message = True, "تم إنشاء المستخدم على Firebase بنجاح."
+                except FirebaseSyncError as error:
+                    success, message = False, str(error)
+            else:
+                success, message = create_user(username, password, role_field.value)
             username_field.error_text = None
             password_field.error_text = None
 
@@ -1649,7 +1929,19 @@ def main(page: ft.Page):
                 page.update()
 
         def toggle_user(user_id, active):
-            set_user_active(user_id, active)
+            if firebase_client and firebase_client.is_authenticated:
+                try:
+                    firebase_client.set_user_active(user_id, active)
+                except FirebaseSyncError as error:
+                    page.snack_bar = ft.SnackBar(
+                        ft.Text(f"تعذر تعديل المستخدم على Firebase: {error}"),
+                        bgcolor=ft.Colors.RED_700,
+                    )
+                    page.snack_bar.open = True
+                    page.update()
+                    return
+            else:
+                set_user_active(user_id, active)
             refresh_users()
 
         refresh_users()
