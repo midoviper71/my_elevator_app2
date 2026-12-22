@@ -4,6 +4,7 @@ import hmac
 import json
 import os
 import secrets
+import struct
 try:
     import sqlite3
 except ImportError:
@@ -34,14 +35,31 @@ else:
 PBKDF2_ITERATIONS = 10000
 
 
+def _pbkdf2_sha256(password_bytes, salt, iterations, dklen=32):
+    pbkdf2_hmac = getattr(hashlib, "pbkdf2_hmac", None)
+    if callable(pbkdf2_hmac):
+        return pbkdf2_hmac("sha256", password_bytes, salt, iterations, dklen)
+
+    blocks = (dklen + 31) // 32
+    derived = b""
+    for block_index in range(1, blocks + 1):
+        u = hmac.new(
+            password_bytes,
+            salt + struct.pack(">I", block_index),
+            hashlib.sha256,
+        ).digest()
+        block_val = bytearray(u)
+        for _ in range(iterations - 1):
+            u = hmac.new(password_bytes, u, hashlib.sha256).digest()
+            for index in range(32):
+                block_val[index] ^= u[index]
+        derived += bytes(block_val)
+    return derived[:dklen]
+
+
 def hash_password(password):
     salt = secrets.token_bytes(16)
-    password_hash = hashlib.pbkdf2_hmac(
-        "sha256",
-        password.encode("utf-8"),
-        salt,
-        PBKDF2_ITERATIONS,
-    )
+    password_hash = _pbkdf2_sha256(password.encode("utf-8"), salt, PBKDF2_ITERATIONS)
     return f"{PBKDF2_ITERATIONS}${salt.hex()}${password_hash.hex()}"
 
 
@@ -54,12 +72,10 @@ def verify_password(password, stored_value):
     except (ValueError, TypeError):
         return False
 
-    actual_hash = hashlib.pbkdf2_hmac(
-        "sha256",
-        password.encode("utf-8"),
-        salt,
-        iterations,
-    )
+    if iterations < 1:
+        return False
+
+    actual_hash = _pbkdf2_sha256(password.encode("utf-8"), salt, iterations)
     return hmac.compare_digest(actual_hash, expected_hash)
 
 
