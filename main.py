@@ -164,7 +164,7 @@ def load_users():
     if not os.path.exists(USERS_FILE):
         users = [
             {"id": 1, "username": "viper", "password_hash": hash_password("Mm@12345678"), "role": "مدير", "active": True},
-            {"id": 2, "username": "zeiad", "password_hash": hash_password("13579"), "role": "مهندس", "active": True},
+            {"id": 2, "username": "zeiad", "password_hash": hash_password("135790"), "role": "مهندس", "active": True},
         ]
         save_users(users)
         return users
