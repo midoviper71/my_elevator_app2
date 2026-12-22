@@ -2,7 +2,7 @@
 name = "elevator-app"
 version = "1.0.0"
 description = "تطبيق إدارة وصيانة المصاعد"
-dependencies = ["flet==1.1.4", "requests", "pyodide-http"]
+dependencies = ["flet==1.1.4"]
 
 [tool.flet]
 org = "com.example"
