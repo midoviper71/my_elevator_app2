@@ -601,8 +601,49 @@ def main(page: ft.Page):
             text_size=15,
         )
 
-        def login(e):
-            nonlocal current_user
+        login_button = ft.Button(
+            "تسجيل الدخول",
+            icon=ft.Icons.LOGIN,
+            height=52,
+            bgcolor=ft.Colors.BLUE_600,
+            color=ft.Colors.WHITE,
+            style=ft.ButtonStyle(
+                shape=ft.RoundedRectangleBorder(radius=14),
+                padding=ft.Padding.symmetric(
+                    horizontal=20,
+                    vertical=12,
+                ),
+                text_style=ft.TextStyle(
+                    size=16,
+                    weight=ft.FontWeight.BOLD,
+                ),
+            ),
+        )
+        login_in_progress = False
+
+        def authenticate_firebase_user(username, password, initial_data):
+            user = firebase_client.login(username, password)
+            remote_data, remote_etag = firebase_client.fetch_app_state()
+            if remote_data is None:
+                firebase_client.app_state_etag = remote_etag
+                try:
+                    firebase_client.save_app_state(initial_data)
+                except FirebaseConflictError:
+                    remote_data, remote_etag = firebase_client.fetch_app_state()
+                else:
+                    remote_data = initial_data
+                    remote_etag = firebase_client.app_state_etag
+            if remote_data is None:
+                raise FirebaseSyncError(
+                    "لم يتم العثور على بيانات مشتركة في قاعدة Firebase."
+                )
+            return user, remote_data, remote_etag
+
+        async def login(e):
+            nonlocal current_user, login_in_progress
+
+            if login_in_progress:
+                return
 
             password_field.error_text = None
             username_field.error_text = None
@@ -615,70 +656,76 @@ def main(page: ft.Page):
             if not password:
                 password_field.error_text = "أدخل كلمة المرور"
 
-            if username and password:
-                user = None
+            if not username or not password:
+                page.update()
+                return
+
+            login_in_progress = True
+            login_button.disabled = True
+            login_button.text = "جارٍ تسجيل الدخول..."
+            page.update()
+            try:
                 if firebase_client:
                     try:
-                        user = firebase_client.login(username, password)
-                        remote_data, remote_etag = firebase_client.fetch_app_state()
-                        if remote_data is None:
-                            firebase_client.app_state_etag = remote_etag
-                            try:
-                                firebase_client.save_app_state(snapshot_app_data())
-                            except FirebaseConflictError:
-                                remote_data, remote_etag = firebase_client.fetch_app_state()
-                            else:
-                                remote_data = snapshot_app_data()
-                                remote_etag = firebase_client.app_state_etag
-                        if remote_data is None:
-                            raise FirebaseSyncError(
-                                "لم يتم العثور على بيانات مشتركة في قاعدة Firebase."
-                            )
-                        replace_app_data(remote_data, remote_etag)
+                        user, remote_data, remote_etag = await asyncio.to_thread(
+                            authenticate_firebase_user,
+                            username,
+                            password,
+                            snapshot_app_data(),
+                        )
                     except FirebaseSyncError as error:
                         firebase_client.logout()
                         password_field.error_text = str(error)
-                        page.update()
                         return
+                    replace_app_data(remote_data, remote_etag)
                 else:
-                    user = authenticate_user(username, password)
-
-                if user:
-                    current_user = user
-                    page.appbar = ft.AppBar(
-                        title=ft.Text(
-                            f"إدارة المصاعد - {user['username']}",
-                            size=16,
-                        ),
-                        center_title=True,
-                        bgcolor=ft.Colors.BLUE_GREY_900,
-                        actions=[
-                            ft.IconButton(
-                                ft.Icons.LOGOUT,
-                                tooltip="تسجيل الخروج",
-                                on_click=show_login,
-                            )
-                        ],
+                    user = await asyncio.to_thread(
+                        authenticate_user, username, password
                     )
-                    page.navigation_bar = build_navigation(user["role"])
-                    page.controls.clear()
-                    page.add(content_area)
-                    show_dashboard()
-                    if firebase_client:
-                        start_cloud_sync()
-                    elif firebase_setup_error:
-                        page.snack_bar = ft.SnackBar(
-                            ft.Text(firebase_setup_error),
-                            bgcolor=ft.Colors.AMBER_700,
-                        )
-                        page.snack_bar.open = True
-                        page.update()
+
+                if not user:
+                    password_field.error_text = (
+                        "اسم المستخدم أو كلمة المرور غير صحيحة"
+                    )
                     return
 
-                password_field.error_text = "اسم المستخدم أو كلمة المرور غير صحيحة"
+                current_user = user
+                page.appbar = ft.AppBar(
+                    title=ft.Text(
+                        f"إدارة المصاعد - {user['username']}",
+                        size=16,
+                    ),
+                    center_title=True,
+                    bgcolor=ft.Colors.BLUE_GREY_900,
+                    actions=[
+                        ft.IconButton(
+                            ft.Icons.LOGOUT,
+                            tooltip="تسجيل الخروج",
+                            on_click=show_login,
+                        )
+                    ],
+                )
+                page.navigation_bar = build_navigation(user["role"])
+                page.controls.clear()
+                page.add(content_area)
+                show_dashboard()
+                if firebase_client:
+                    start_cloud_sync()
+                elif firebase_setup_error:
+                    page.snack_bar = ft.SnackBar(
+                        ft.Text(firebase_setup_error),
+                        bgcolor=ft.Colors.AMBER_700,
+                    )
+                    page.snack_bar.open = True
+                    page.update()
+            finally:
+                login_in_progress = False
+                if current_user is None:
+                    login_button.disabled = False
+                    login_button.text = "تسجيل الدخول"
+                    page.update()
 
-            page.update()
-
+        login_button.on_click = login
         password_field.on_submit = login
 
         page.appbar = None
@@ -755,25 +802,7 @@ def main(page: ft.Page):
                                     ),
                                     username_field,
                                     password_field,
-                                    ft.Button(
-                                        "تسجيل الدخول",
-                                        icon=ft.Icons.LOGIN,
-                                        height=52,
-                                        bgcolor=ft.Colors.BLUE_600,
-                                        color=ft.Colors.WHITE,
-                                        on_click=login,
-                                        style=ft.ButtonStyle(
-                                            shape=ft.RoundedRectangleBorder(radius=14),
-                                            padding=ft.Padding.symmetric(
-                                                horizontal=20,
-                                                vertical=12,
-                                            ),
-                                            text_style=ft.TextStyle(
-                                                size=16,
-                                                weight=ft.FontWeight.BOLD,
-                                            ),
-                                        ),
-                                    ),
+                                    login_button,
                                 ],
                             ),
                         ),
@@ -1767,6 +1796,59 @@ def main(page: ft.Page):
             if is_repair_ticket_closed(ticket)
         ]
 
+        def confirm_delete_ticket(ticket):
+            status = "المغلق" if is_repair_ticket_closed(ticket) else "المفتوح"
+            dialog = ft.AlertDialog(
+                title=ft.Text("تأكيد حذف البلاغ"),
+                content=ft.Text(
+                    f"هل تريد حذف البلاغ {status} الخاص بـ "
+                    f"{ticket.get('elevator', 'مصعد غير معروف')}؟"
+                ),
+                actions=[
+                    ft.TextButton(
+                        "إلغاء",
+                        on_click=lambda _: page.close(dialog),
+                    ),
+                    ft.TextButton(
+                        "حذف",
+                        icon=ft.Icons.DELETE_OUTLINE,
+                        on_click=lambda _: delete_ticket(ticket, dialog),
+                    ),
+                ],
+            )
+            page.open(dialog)
+
+        def delete_ticket(ticket, dialog):
+            page.close(dialog)
+            ticket_index = next(
+                (
+                    index
+                    for index, existing_ticket in enumerate(tickets)
+                    if existing_ticket is ticket
+                ),
+                None,
+            )
+            if ticket_index is None:
+                page.snack_bar = ft.SnackBar(
+                    ft.Text("تعذر العثور على البلاغ؛ حدّث الشاشة وحاول مرة أخرى."),
+                    bgcolor=ft.Colors.AMBER_700,
+                )
+                page.snack_bar.open = True
+                page.update()
+                return
+
+            tickets.pop(ticket_index)
+            if not persist_app_data():
+                show_add_ticket()
+                return
+
+            page.snack_bar = ft.SnackBar(
+                ft.Text("تم حذف البلاغ بنجاح."),
+                bgcolor=ft.Colors.GREEN_700,
+            )
+            page.snack_bar.open = True
+            show_add_ticket()
+
         def ticket_card(ticket):
             is_closed = is_repair_ticket_closed(ticket)
             return ft.Container(
@@ -1785,6 +1867,16 @@ def main(page: ft.Page):
                     ft.Text(
                         f"حالة البلاغ: {'مغلق' if is_closed else 'مفتوح'}",
                         size=12,
+                    ),
+                    ft.Row(
+                        alignment=ft.MainAxisAlignment.END,
+                        controls=[
+                            ft.TextButton(
+                                "حذف البلاغ",
+                                icon=ft.Icons.DELETE_OUTLINE,
+                                on_click=lambda _: confirm_delete_ticket(ticket),
+                            )
+                        ],
                     ),
                 ]),
                 bgcolor=ft.Colors.BLUE_GREY_900,
