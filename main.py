@@ -599,10 +599,12 @@ def main(page: ft.Page):
             fill_color=ft.Colors.BLUE_GREY_800,
             content_padding=16,
             text_size=15,
+            on_submit=lambda e: login(e),
         )
 
         login_button = ft.Button(
             "تسجيل الدخول",
+            on_click=lambda e: login(e),
             icon=ft.Icons.LOGIN,
             height=52,
             bgcolor=ft.Colors.BLUE_600,
@@ -619,7 +621,50 @@ def main(page: ft.Page):
                 ),
             ),
         )
+        login_status = ft.Row(
+            alignment=ft.MainAxisAlignment.CENTER,
+            visible=False,
+            controls=[
+                ft.ProgressRing(width=18, height=18, stroke_width=2),
+                ft.Text("جارٍ تسجيل الدخول...", size=12, color=ft.Colors.BLUE_200),
+            ],
+        )
+        login_feedback = ft.Text(
+            "",
+            size=12,
+            color=ft.Colors.RED_300,
+            text_align=ft.TextAlign.CENTER,
+            visible=False,
+        )
         login_in_progress = False
+
+        def login(e):
+            nonlocal login_in_progress
+            if login_in_progress:
+                return
+
+            password_field.error_text = None
+            username_field.error_text = None
+            login_feedback.value = ""
+            login_feedback.visible = False
+            username = (username_field.value or "").strip()
+            password = password_field.value or ""
+
+            if not username:
+                username_field.error_text = "أدخل اسم المستخدم"
+            if not password:
+                password_field.error_text = "أدخل كلمة المرور"
+            if not username or not password:
+                login_feedback.value = "أدخل اسم المستخدم وكلمة المرور للمتابعة."
+                login_feedback.visible = True
+                page.update()
+                return
+
+            login_in_progress = True
+            login_button.disabled = True
+            login_status.visible = True
+            page.update()
+            page.run_task(process_login, username, password)
 
         def authenticate_firebase_user(username, password, initial_data):
             user = firebase_client.login(username, password)
@@ -639,31 +684,9 @@ def main(page: ft.Page):
                 )
             return user, remote_data, remote_etag
 
-        async def login(e):
+        async def process_login(username, password):
             nonlocal current_user, login_in_progress
 
-            if login_in_progress:
-                return
-
-            password_field.error_text = None
-            username_field.error_text = None
-
-            username = (username_field.value or "").strip()
-            password = password_field.value or ""
-
-            if not username:
-                username_field.error_text = "أدخل اسم المستخدم"
-            if not password:
-                password_field.error_text = "أدخل كلمة المرور"
-
-            if not username or not password:
-                page.update()
-                return
-
-            login_in_progress = True
-            login_button.disabled = True
-            login_button.text = "جارٍ تسجيل الدخول..."
-            page.update()
             try:
                 if firebase_client:
                     try:
@@ -676,6 +699,8 @@ def main(page: ft.Page):
                     except FirebaseSyncError as error:
                         firebase_client.logout()
                         password_field.error_text = str(error)
+                        login_feedback.value = str(error)
+                        login_feedback.visible = True
                         return
                     replace_app_data(remote_data, remote_etag)
                 else:
@@ -687,6 +712,8 @@ def main(page: ft.Page):
                     password_field.error_text = (
                         "اسم المستخدم أو كلمة المرور غير صحيحة"
                     )
+                    login_feedback.value = "اسم المستخدم أو كلمة المرور غير صحيحة."
+                    login_feedback.visible = True
                     return
 
                 current_user = user
@@ -718,15 +745,18 @@ def main(page: ft.Page):
                     )
                     page.snack_bar.open = True
                     page.update()
+            except Exception as error:
+                print(f"Login failed unexpectedly: {error!r}")
+                login_feedback.value = (
+                    "حدث خطأ أثناء تسجيل الدخول. راجع إعدادات Firebase أو سجل تشغيل التطبيق."
+                )
+                login_feedback.visible = True
             finally:
                 login_in_progress = False
                 if current_user is None:
                     login_button.disabled = False
-                    login_button.text = "تسجيل الدخول"
+                    login_status.visible = False
                     page.update()
-
-        login_button.on_click = login
-        password_field.on_submit = login
 
         page.appbar = None
         page.navigation_bar = None
@@ -803,19 +833,21 @@ def main(page: ft.Page):
                                     username_field,
                                     password_field,
                                     login_button,
+                                    login_feedback,
+                                    login_status,
                                 ],
                             ),
-                        ),
-                        ft.Text(
-                            firebase_setup_error or "",
-                            size=11,
-                            color=ft.Colors.AMBER_300,
-                            text_align=ft.TextAlign.CENTER,
                         ),
                         ft.Text(
                             "Developed by Eng. Mohamed Samir Ghazi",
                             size=12,
                             color=ft.Colors.BLUE_300,
+                            text_align=ft.TextAlign.CENTER,
+                        ),
+                        ft.Text(
+                            firebase_setup_error or "",
+                            size=11,
+                            color=ft.Colors.AMBER_300,
                             text_align=ft.TextAlign.CENTER,
                         ),
                     ],
