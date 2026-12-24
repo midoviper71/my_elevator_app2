@@ -9,14 +9,11 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-
 class FirebaseSyncError(Exception):
     pass
 
-
 class FirebaseConflictError(FirebaseSyncError):
     pass
-
 
 class FirebaseRESTClient:
     def __init__(self, api_key, database_url, functions_url=""):
@@ -32,7 +29,7 @@ class FirebaseRESTClient:
     def is_authenticated(self):
         return bool(self.id_token)
 
-    def _request(self, method, url, payload=None, extra_headers=None, timeout=8):
+    def _request(self, method, url, payload=None, extra_headers=None, timeout=10):
         headers = {"Content-Type": "application/json"}
         if extra_headers:
             headers.update(extra_headers)
@@ -47,10 +44,10 @@ class FirebaseRESTClient:
             try:
                 err_data = json.loads(raw) if raw else {}
             except json.JSONDecodeError:
-                err_data = {}
+                err_data = {"raw": raw}
             return err.code, err_data, dict(err.headers)
         except Exception as error:
-            raise FirebaseSyncError(f"تعذر الاتصال بالخادم: {error}")
+            raise FirebaseSyncError(f"مشكلة شبكة: {error}")
 
     def login(self, username, password):
         email = username if "@" in username else f"{username.strip().lower()}@megazone.local"
@@ -62,10 +59,8 @@ class FirebaseRESTClient:
             payload={"email": email, "password": password, "returnSecureToken": True},
         )
         if status != 200:
-            error_msg = (data or {}).get("error", {}).get("message", "")
-            if "INVALID" in error_msg or "NOT_FOUND" in error_msg:
-                raise FirebaseSyncError("اسم المستخدم أو كلمة المرور غير صحيحة.")
-            raise FirebaseSyncError(f"فشل تسجيل الدخول: {error_msg}")
+            error_msg = (data or {}).get("error", {}).get("message", str(data))
+            raise FirebaseSyncError(f"فشل الدخول ({status}): {error_msg}")
 
         self.id_token = data.get("idToken")
         clean_username = email.split("@")[0]
@@ -86,7 +81,7 @@ class FirebaseRESTClient:
             extra_headers={"X-Firebase-ETag": "true"},
         )
         if status != 200:
-            raise FirebaseSyncError(f"خطأ في قراءة قاعدة البيانات ({status})")
+            raise FirebaseSyncError(f"خطأ قراءة البيانات ({status}): {data}")
 
         etag = headers.get("ETag") or headers.get("etag")
         return data, etag
@@ -99,7 +94,7 @@ class FirebaseRESTClient:
         if self.app_state_etag:
             headers["if-match"] = self.app_state_etag
 
-        status, _, resp_headers = self._request(
+        status, resp_data, resp_headers = self._request(
             "PUT",
             url,
             payload=data,
@@ -108,8 +103,20 @@ class FirebaseRESTClient:
         if status == 412:
             raise FirebaseConflictError("تعارض في التحديث المتزامن.")
         if status != 200:
-            raise FirebaseSyncError(f"فشل الحفظ في Firebase ({status})")
+            raise FirebaseSyncError(f"خطأ حفظ البيانات ({status}): {resp_data}")
 
         new_etag = resp_headers.get("ETag") or resp_headers.get("etag")
         if new_etag:
             self.app_state_etag = new_etag
+
+    def list_users(self):
+        return [
+            {"id": "1", "username": "viper", "role": "مدير", "active": True},
+            {"id": "2", "username": "zeiad", "role": "مهندس", "active": True},
+        ]
+
+    def create_user(self, username, password, role):
+        raise FirebaseSyncError("لإضافة مستخدم جديد على الخطة المجانية، أضفه من Firebase Console > Authentication.")
+
+    def set_user_active(self, uid, active):
+        raise FirebaseSyncError("لتعطيل مستخدم على الخطة المجانية، عدّل حالته من Firebase Console > Authentication.")
