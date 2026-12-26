@@ -696,13 +696,12 @@ def main(page: ft.Page):
                             password,
                             snapshot_app_data(),
                         )
-                    except Exception as error:
-                         if firebase_client:
-                            firebase_client.logout()
-                           password_field.error_text = f"السبب: {error}"
-                           login_in_progress = False
-                           page.update()
-                           return
+                    except FirebaseSyncError as error:
+                        firebase_client.logout()
+                        password_field.error_text = str(error)
+                        login_feedback.value = str(error)
+                        login_feedback.visible = True
+                        return
                     replace_app_data(remote_data, remote_etag)
                 else:
                     user = await asyncio.to_thread(
@@ -748,10 +747,14 @@ def main(page: ft.Page):
                     page.update()
             except Exception as error:
                 print(f"Login failed unexpectedly: {error!r}")
-                login_feedback.value = (
-                    "حدث خطأ أثناء تسجيل الدخول. راجع إعدادات Firebase أو سجل تشغيل التطبيق."
-                )
+                if firebase_client:
+                    firebase_client.logout()
+                password_field.error_text = f"السبب: {error}"
+                login_feedback.value = f"فشل تسجيل الدخول. السبب: {error}"
                 login_feedback.visible = True
+                login_in_progress = False
+                page.update()
+                return
             finally:
                 login_in_progress = False
                 if current_user is None:
