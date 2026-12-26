@@ -696,12 +696,13 @@ def main(page: ft.Page):
                             password,
                             snapshot_app_data(),
                         )
-                    except FirebaseSyncError as error:
-                        firebase_client.logout()
-                        password_field.error_text = str(error)
-                        login_feedback.value = str(error)
-                        login_feedback.visible = True
-                        return
+                    except Exception as error:
+                           if firebase_client:
+                           firebase_client.logout()
+                           password_field.error_text = f"السبب: {error}"
+                           login_in_progress = False
+                           page.update()
+                    return
                     replace_app_data(remote_data, remote_etag)
                 else:
                     user = await asyncio.to_thread(
