@@ -337,11 +337,16 @@ def main(page: ft.Page):
     def replace_app_data(data, etag=None):
         nonlocal last_saved_app_data
         required_lists = ("sites", "elevators", "tickets", "technical_inspections")
-        if not isinstance(data, dict) or any(
-            not isinstance(data.get(key), list) for key in required_lists
-        ):
-            raise FirebaseSyncError("بيانات التطبيق المخزنة في Firebase غير صالحة.")
+        if not isinstance(data, dict):
+            raise FirebaseSyncError(
+                "بيانات التطبيق المخزنة في Firebase غير صالحة؛ "
+                f"النوع المستلم: {type(data).__name__}."
+            )
 
+        data = {
+            key: data.get(key) if isinstance(data.get(key), list) else []
+            for key in required_lists
+        }
         sites[:] = deepcopy(data["sites"])
         elevators[:] = deepcopy(data["elevators"])
         for elevator in elevators:
