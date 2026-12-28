@@ -1,0 +1,37 @@
+{
+  "app_state": {
+    "sites": [
+      {
+        "name": "برج النيل - المنصورة",
+        "address": "المنصورة",
+        "client_phone": "",
+        "engineer_phone": "",
+        "contract": "عقد شامل",
+        "inspection": "",
+        "repair_data": "",
+        "repair_request": ""
+      }
+    ],
+    "elevators": [
+      {
+        "id": "ELV-01",
+        "name": "مصعد الركاب الرئيسي",
+        "site": "برج النيل - المنصورة",
+        "status": "يعمل بكفاءة"
+      }
+    ],
+    "tickets": [
+      {
+        "elevator": "مصعد البضائع (ELV-02)",
+        "site": "مول الدلتا التجاري",
+        "issue": "توقف مفاجئ في الدور الثالث",
+        "priority": "طارئ جداً"
+      }
+    ],
+    "technical_inspections": [
+      {
+        "note": "init"
+      }
+    ]
+  }
+}
