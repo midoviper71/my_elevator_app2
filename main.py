@@ -267,6 +267,49 @@ def set_user_active(user_id, active):
             break
     save_users(users)
 
+
+OFFLINE_AUTH_FILE = os.path.join(
+    storage_data_dir if storage_data_dir else BASE_DIR,
+    "offline_auth.json",
+)
+
+
+def cache_offline_user(username, password, role):
+    data = {}
+    if os.path.exists(OFFLINE_AUTH_FILE):
+        try:
+            with open(OFFLINE_AUTH_FILE, "r", encoding="utf-8") as file:
+                data = json.load(file)
+        except (OSError, json.JSONDecodeError):
+            data = {}
+
+    data[username.strip().lower()] = {
+        "username": username.strip().lower(),
+        "password_hash": hash_password(password),
+        "role": role,
+    }
+
+    try:
+        os.makedirs(os.path.dirname(OFFLINE_AUTH_FILE), exist_ok=True)
+        with open(OFFLINE_AUTH_FILE, "w", encoding="utf-8") as file:
+            json.dump(data, file, ensure_ascii=False, indent=2)
+    except (OSError, TypeError) as error:
+        print(f"Offline auth cache failed: {error}")
+
+
+def authenticate_offline_user(username, password):
+    key = username.strip().lower()
+    if os.path.exists(OFFLINE_AUTH_FILE):
+        try:
+            with open(OFFLINE_AUTH_FILE, "r", encoding="utf-8") as file:
+                data = json.load(file)
+            record = data.get(key)
+            if record and verify_password(password, record.get("password_hash", "")):
+                return {"username": record["username"], "role": record["role"]}
+        except (OSError, json.JSONDecodeError):
+            pass
+    return authenticate_user(key, password)
+
 def main(page: ft.Page):
     # إعدادات الصفحة الأساسية لتبدو كشاشة موبايل احترافية
     page.title = "نظام إدارة وصيانة المصاعد"
@@ -370,73 +413,53 @@ def main(page: ft.Page):
             page.update()
 
     def persist_app_data():
-        nonlocal last_saved_app_data
+        nonlocal last_saved_app_data, pending_offline_sync
         current_data = snapshot_app_data()
 
-        if firebase_client and firebase_client.is_authenticated:
-            try:
-                firebase_client.save_app_state(current_data)
-            except FirebaseConflictError:
-                try:
-                    remote_data, remote_etag = firebase_client.fetch_app_state()
-                    if remote_data is not None:
-                        replace_app_data(remote_data, remote_etag)
-                except FirebaseSyncError as error:
-                    print(f"Firebase conflict refresh failed: {error}")
-                page.snack_bar = ft.SnackBar(
-                    ft.Text("تغيرت البيانات على جهاز آخر؛ تم تحميل النسخة الأحدث. أعد التعديل."),
-                    bgcolor=ft.Colors.AMBER_700,
-                )
-                page.snack_bar.open = True
-                page.update()
-                return False
-            except FirebaseSyncError as error:
-                sites[:] = deepcopy(last_saved_app_data["sites"])
-                elevators[:] = deepcopy(last_saved_app_data["elevators"])
-                for elevator in elevators:
-                    elevator["color"] = elevator_color(elevator["status"])
-                tickets[:] = deepcopy(last_saved_app_data["tickets"])
-                technical_inspections[:] = deepcopy(
-                    last_saved_app_data["technical_inspections"]
-                )
-                page.snack_bar = ft.SnackBar(
-                    ft.Text(f"تعذر حفظ التعديلات في Firebase: {error}"),
-                    bgcolor=ft.Colors.RED_700,
-                )
-                page.snack_bar.open = True
-                page.update()
-                return False
-
         try:
-            save_app_data(snapshot_app_data())
+            save_app_data(current_data)
         except (OSError, sqlite3.Error, TypeError, ValueError) as error:
-            print(f"Application data save failed: {error}")
-            if firebase_client and firebase_client.is_authenticated:
-                page.snack_bar = ft.SnackBar(
-                    ft.Text("تم حفظ البيانات المشتركة، لكن تعذر تحديث النسخة المحلية."),
-                    bgcolor=ft.Colors.AMBER_700,
-                )
-                page.snack_bar.open = True
-                last_saved_app_data = deepcopy(snapshot_app_data())
-                page.update()
-                return True
-            sites[:] = deepcopy(last_saved_app_data["sites"])
-            elevators[:] = deepcopy(last_saved_app_data["elevators"])
-            for elevator in elevators:
-                elevator["color"] = elevator_color(elevator["status"])
-            tickets[:] = deepcopy(last_saved_app_data["tickets"])
-            technical_inspections[:] = deepcopy(
-                last_saved_app_data["technical_inspections"]
-            )
+            print(f"Local save failed: {error}")
             page.snack_bar = ft.SnackBar(
-                ft.Text("تعذر حفظ البيانات. تحقق من مساحة التخزين وأذوناتها."),
+                ft.Text("تعذر الحفظ على ذاكرة الهاتف."),
                 bgcolor=ft.Colors.RED_700,
             )
             page.snack_bar.open = True
             page.update()
             return False
 
-        last_saved_app_data = deepcopy(snapshot_app_data())
+        last_saved_app_data = deepcopy(current_data)
+
+        if firebase_client and firebase_client.is_authenticated:
+            try:
+                firebase_client.save_app_state(current_data)
+                pending_offline_sync = False
+            except FirebaseConflictError:
+                try:
+                    remote_data, remote_etag = firebase_client.fetch_app_state()
+                    if remote_data is not None:
+                        replace_app_data(remote_data, remote_etag)
+                except FirebaseSyncError:
+                    pass
+                page.snack_bar = ft.SnackBar(
+                    ft.Text("تغيرت البيانات على جهاز آخر؛ تم تحديث النسخة."),
+                    bgcolor=ft.Colors.AMBER_700,
+                )
+                page.snack_bar.open = True
+                page.update()
+                return False
+            except FirebaseSyncError:
+                pending_offline_sync = True
+                page.snack_bar = ft.SnackBar(
+                    ft.Text("تم الحفظ محلياً (بدون إنترنت) وسيتم الرفع عند عودة الشبكة."),
+                    bgcolor=ft.Colors.BLUE_GREY_700,
+                )
+                page.snack_bar.open = True
+                page.update()
+                return True
+        else:
+            pending_offline_sync = True
+
         return True
 
     # عناصر الواجهة المتغيرة
@@ -446,6 +469,7 @@ def main(page: ft.Page):
     active_screen = "login"
     pending_remote_data = None
     sync_generation = 0
+    pending_offline_sync = False
 
     def apply_pending_remote_data():
         nonlocal pending_remote_data
@@ -463,7 +487,7 @@ def main(page: ft.Page):
             apply_pending_remote_data()
 
     async def sync_cloud_changes(generation):
-        nonlocal pending_remote_data
+        nonlocal pending_remote_data, pending_offline_sync
         error_notified = False
         while (
             generation == sync_generation
@@ -478,6 +502,22 @@ def main(page: ft.Page):
                 or not firebase_client.is_authenticated
             ):
                 return
+
+            if pending_offline_sync:
+                try:
+                    await asyncio.to_thread(
+                        firebase_client.save_app_state, snapshot_app_data()
+                    )
+                    pending_offline_sync = False
+                    page.snack_bar = ft.SnackBar(
+                        ft.Text("تمت مزامنة التعديلات المحلية مع السحابة بنجاح."),
+                        bgcolor=ft.Colors.GREEN_700,
+                    )
+                    page.snack_bar.open = True
+                    page.update()
+                except FirebaseSyncError:
+                    continue
+
             try:
                 remote_data, remote_etag = await asyncio.to_thread(
                     firebase_client.fetch_app_state
@@ -703,13 +743,24 @@ def main(page: ft.Page):
                             password,
                             snapshot_app_data(),
                         )
+                        replace_app_data(remote_data, remote_etag)
+                        cache_offline_user(username, password, user["role"])
                     except FirebaseSyncError as error:
                         firebase_client.logout()
-                        password_field.error_text = str(error)
-                        login_feedback.value = str(error)
-                        login_feedback.visible = True
-                        return
-                    replace_app_data(remote_data, remote_etag)
+                        user = await asyncio.to_thread(
+                            authenticate_offline_user, username, password
+                        )
+                        if user:
+                            page.snack_bar = ft.SnackBar(
+                                ft.Text("تم الدخول في وضع عدم الاتصال (Offline)."),
+                                bgcolor=ft.Colors.AMBER_800,
+                            )
+                            page.snack_bar.open = True
+                        else:
+                            password_field.error_text = str(error)
+                            login_feedback.value = str(error)
+                            login_feedback.visible = True
+                            return
                 else:
                     user = await asyncio.to_thread(
                         authenticate_user, username, password
